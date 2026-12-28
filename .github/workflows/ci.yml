@@ -26,6 +26,14 @@ jobs:
         uses: golangci/golangci-lint-action@v8
         with:
           version: v2.13.0
+      - name: golangci-lint fmt diff
+        run: |
+          if [ -n "$(golangci-lint fmt --diff ./...)" ]; then
+            golangci-lint fmt --diff ./...
+            exit 1
+          fi
+      - name: go mod tidy diff
+        run: go mod tidy -diff
 
   test-cgo:
     name: test (CGO_ENABLED=1)
@@ -54,5 +62,6 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
+      - run: go vet ./...
       - run: go test -count=1 ./...
       - run: go build ./cmd/eshu-local

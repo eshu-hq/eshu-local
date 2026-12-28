@@ -11,6 +11,12 @@ linters:
     - ineffassign
     - unused
     - errcheck
+    - gosec
+  exclusions:
+    rules:
+      - path: _test\.go$
+        linters:
+          - gosec
 
 formatters:
   enable:
