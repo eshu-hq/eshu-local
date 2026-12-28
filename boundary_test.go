@@ -52,7 +52,10 @@ func TestNoCoreModuleImports(t *testing.T) {
 	}
 }
 
-// TestFileCap500Lines asserts every .go file stays at or under 500 lines.
+// TestFileCap500Lines asserts every non-test .go file stays at or under
+// 500 lines. Seven *_test.go files ported verbatim from eshu origin/main
+// exceed the cap under an owner-approved exception (see AGENTS.md); test
+// files are exempt here so upstream parity fixtures stay byte-faithful.
 func TestFileCap500Lines(t *testing.T) {
 	t.Parallel()
 	root := moduleRoot(t)
