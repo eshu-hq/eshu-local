@@ -3,6 +3,7 @@ module github.com/eshu-hq/eshu-local
 go 1.26.12
 
 require (
+	github.com/eshu-hq/eshu-mcp v0.3.1-0.20261228231451-c7d8bd4ba9fd
 	github.com/eshu-hq/eshu-sdk/runtimecontract v0.4.0
 	github.com/eshu-hq/eshu-sdk/wirecontract v0.3.0
 	github.com/indigo-net/Brf.it v0.21.0

@@ -3,5 +3,5 @@
 
 // Command eshu-local is the zero-Docker local SQLite code-graph CLI:
 // worktree indexing, exact dead-code evaluation, git hook automation, and
-// (Phase 2) stdio MCP serving delegated to eshu-mcp/localmcp.
+// in-process stdio MCP serving via eshu-mcp/localmcp.
 package main

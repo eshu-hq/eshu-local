@@ -4,6 +4,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -11,35 +12,28 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/eshu-hq/eshu-local/internal/localhooks"
+	"github.com/eshu-hq/eshu-mcp/localmcp"
 	"github.com/eshu-hq/eshu-sdk/wirecontract/resultshape"
 )
 
 // Surface selects which tools eshu-mcp advertises in local SQLite stdio mode.
-type Surface string
+// It aliases localmcp.Surface so CLI parsing and serving share one type.
+type Surface = localmcp.Surface
 
 const (
 	// SurfaceCoreRouter advertises the high-signal coding-agent tools plus the
 	// find_tool/call_tool router (default).
-	SurfaceCoreRouter Surface = "core_router"
+	SurfaceCoreRouter = localmcp.SurfaceCoreRouter
 	// SurfaceRouter advertises only find_tool and call_tool.
-	SurfaceRouter Surface = "router"
+	SurfaceRouter = localmcp.SurfaceRouter
 	// SurfaceFull advertises all local domain tools plus find_tool and call_tool.
-	SurfaceFull Surface = "full"
+	SurfaceFull = localmcp.SurfaceFull
 )
 
-// ParseSurface validates and normalizes a local MCP surface name. An empty
-// value defaults to SurfaceCoreRouter.
+// ParseSurface validates and normalizes a local MCP surface name via
+// localmcp.ParseSurface. An empty value defaults to SurfaceCoreRouter.
 func ParseSurface(raw string) (Surface, error) {
-	switch Surface(strings.ToLower(strings.TrimSpace(raw))) {
-	case "", SurfaceCoreRouter:
-		return SurfaceCoreRouter, nil
-	case SurfaceRouter:
-		return SurfaceRouter, nil
-	case SurfaceFull:
-		return SurfaceFull, nil
-	default:
-		return "", fmt.Errorf("unknown local MCP surface %q (want core_router, router, or full)", raw)
-	}
+	return localmcp.ParseSurface(raw)
 }
 
 type localIndexOptions struct {
@@ -266,13 +260,17 @@ func execLocalMCP(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
-	return serveStdioFn(cmd.Context(), localMCPOptions{
+	ctx := cmd.Context()
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return serveStdioFn(ctx, localMCPOptions{
 		Worktree:  strings.TrimSpace(worktree),
 		Surface:   surface,
 		Shape:     shape,
 		Compact:   compact,
 		AutoIndex: autoIndex,
-	})
+	}, cmd.InOrStdin(), cmd.OutOrStdout())
 }
 
 func parseLocalResultShape(raw string) (resultshape.Mode, error) {
