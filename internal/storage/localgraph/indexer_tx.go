@@ -6,14 +6,12 @@ package localgraph
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"go/parser"
 	"go/token"
 	"path"
 	"path/filepath"
-	"sort"
 	"strings"
 )
 
@@ -22,31 +20,6 @@ type incrementalTxResult struct {
 	nodesTotal    int
 	edgesTotal    int
 	counts        extractorCounts
-}
-
-// skippedFilesMetaKey names the meta row holding the JSON-encoded sorted
-// list of source files skipped for size-cap or hash/read failures.
-func skippedFilesMetaKey(worktreeID string) string { return "skipped_files:" + worktreeID }
-
-// upsertSkippedFilesTx atomically replaces the skipped-files record for a
-// worktree inside an existing write transaction.
-func upsertSkippedFilesTx(ctx context.Context, tx *sql.Tx, worktreeID string, paths []string) error {
-	sorted := make([]string, len(paths))
-	copy(sorted, paths)
-	sort.Strings(sorted)
-	encoded, err := json.Marshal(sorted)
-	if err != nil {
-		return fmt.Errorf("marshal skipped files: %w", err)
-	}
-	if _, err := tx.ExecContext(
-		ctx,
-		`INSERT INTO meta(key, value) VALUES (?, ?)
-		 ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
-		skippedFilesMetaKey(worktreeID), string(encoded),
-	); err != nil {
-		return fmt.Errorf("upsert skipped files meta: %w", err)
-	}
-	return nil
 }
 
 func upsertWorktreeRowTx(
@@ -209,7 +182,7 @@ func insertParsedFilesTx(
 			return insErr
 		}
 	}
-	return nil
+	return insertRegionBlockersTx(ctx, tx, worktreeID, parsed)
 }
 
 func prepareInsertStmts(ctx context.Context, tx *sql.Tx) (fileStmt, nodeStmt, refStmt, rootStmt *sql.Stmt, err error) {

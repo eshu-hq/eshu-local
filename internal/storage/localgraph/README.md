@@ -47,7 +47,8 @@ and the `localgraph-no-parser` depguard rule in `go/.golangci.yml`).
 Emits structured `slog` records after each `IndexWorktree` pass
 (`localgraph index complete`: files indexed/skipped/unchanged/ignored/deleted,
 `unsupported_files`, per-extractor file
-counts, `parity_proven_candidate_files`, affected files, node/edge totals,
+counts, `astro_files_parsed` and `astro_region_blockers` (counted over the
+files parsed in this pass), `parity_proven_candidate_files`, affected files, node/edge totals,
 duration in milliseconds), each `IngestSCIP` pass (`localgraph.scip.ingest`:
 documents, covered files, edges written, unmatched symbols, tool name, index
 SHA-256, duration), each `AnalyzeGo` pass
@@ -90,7 +91,10 @@ counters, and dead-code evaluation/exact/dead counters).
   state `{"total":0,"by_extension":{}}`). All three `meta` rows are
   overwritten atomically inside the same SQLite write transaction on every
   `IndexWorktree` pass (0-change, single-tx, and multi-batch), keeping
-  `stats.FilesSkipped == len(meta.skipped_files) == len(meta.skipped_file_blockers)`.
+  `stats.FilesSkipped == len(meta.skipped_files) <= len(meta.skipped_file_blockers)`.
+  The extra `skipped_file_blockers` entries are indexed `.astro` files with an
+  unanalyzed region (see the Astro bullet below); they never count toward
+  `FilesSkipped` or `skipped_files`.
   `AnalyzeGo` records Go generated files (`generated_files:<wt>` plus
   `go.generated_file` roots); `skipped_files:<wt>` and `generated_files:<wt>`
   feed `EvaluateDeadCode` so partial indexes and generated code fail closed
@@ -108,6 +112,30 @@ counters, and dead-code evaluation/exact/dead counters).
   re-parses unchanged files so `files.extractor` and `nodes.extractor` stay
   accurate.
 - Never silently falls back to lexical extraction under a `"tree_sitter"` label.
+- Astro (`.astro`, language `astro`): the pure-Go `astro` subpackage splits
+  frontmatter and JavaScript/TypeScript `<script>` bodies into a
+  line-preserving masked buffer that the TypeScript tree-sitter walker
+  (`CGO_ENABLED=1`, extractor `tree_sitter`) or lexical extractor
+  (`CGO_ENABLED=0`) parses, so node lines are the original `.astro` lines.
+  Each file gets one `component` node named after its stem (lines 1..N,
+  exported) unless an explicit top-level declaration already owns that name;
+  template refs and top-level code refs use it as their source. Component tags
+  emit `CALLS` (so `get_callers` traces pages to components); a `component`
+  node is a `CALLS` target only for refs from astro files and only through
+  `import_binding`. Language compatibility is one-way (astro -> ts/js, never
+  back), a `.astro` specifier matches only `.astro` files, and extensionless
+  specifiers never resolve to `.astro`. `astro` is deliberately not
+  parity-proven, so readers never report exact truth for astro symbols.
+  Unanalyzable regions (unclosed frontmatter or script, malformed tags,
+  unsupported script languages such as `lang="coffee"`, tree-sitter syntax
+  errors) are stored as `exactness_blockers` rows of kind
+  `skipped_source_file` (detail `astro <reason> at line N: ...`) owned by the
+  `files` row, and `upsertSkippedFileBlockersTx` folds rows joined to
+  `files.language = 'astro'` into `skipped_file_blockers` inside every meta
+  write transaction (0-change, single-tx, multi-batch), so an unchanged
+  partial file stays disclosed and an edit or delete retracts it by cascade.
+  Frontmatter and client scripts share one file scope for heuristic
+  resolution.
 - `ParityProvenTreeSitterLanguages()` lists ONLY the languages proven at 100%
   exact differential parity against the canonical `eshu-parser` declaration
   oracle recorded in `testdata/parity/*.golden.json` (all 12 non-Go tree-sitter
@@ -148,7 +176,8 @@ counters, and dead-code evaluation/exact/dead counters).
   ambiguous calls emit no edge. `EdgeKindImplements` (`IMPLEMENTS`) is emitted
   exclusively by `Store.AnalyzeGo`; heuristic and SCIP paths never emit
   `compiler_go` or `IMPLEMENTS`.
-- Subpackages & shared engines: `gotypecheck` owns module discovery, `go/types`
+- Subpackages & shared engines: `astro` owns the pure-Go `.astro` region
+  split, template-ref scan, and region diagnostics; `gotypecheck` owns module discovery, `go/types`
   edge and `IMPLEMENTS` extraction, combined SSA/RTA + workspace-only `go/types`
   interface dispatch, AST blocker scanning, and framework/error-type root hints;
   `github.com/eshu-hq/eshu-sdk/runtimecontract/exactdeadcode` owns Go root

@@ -48,6 +48,18 @@ type extractorCounts struct {
 	goAST      int64
 	treeSitter int64
 	lexical    int64
+	// astroFiles and astroRegionBlockers count parsed .astro files and the
+	// unanalyzed regions found in them during this pass.
+	astroFiles          int64
+	astroRegionBlockers int64
+}
+
+func (c *extractorCounts) add(o extractorCounts) {
+	c.goAST += o.goAST
+	c.treeSitter += o.treeSitter
+	c.lexical += o.lexical
+	c.astroFiles += o.astroFiles
+	c.astroRegionBlockers += o.astroRegionBlockers
 }
 
 // IndexWorktree performs an O(changed files) incremental (or full) index pass
@@ -183,6 +195,8 @@ func (s *Store) IndexWorktree(ctx context.Context, opts IndexOptions) (IndexStat
 		"tree_sitter_files", txRes.counts.treeSitter,
 		"parity_proven_candidate_files", parityProvenFiles,
 		"lexical_files", txRes.counts.lexical,
+		"astro_files_parsed", txRes.counts.astroFiles,
+		"astro_region_blockers", txRes.counts.astroRegionBlockers,
 		"affected_files", stats.AffectedFiles,
 		"nodes_total", stats.NodesTotal,
 		"edges_total", stats.EdgesTotal,
@@ -336,6 +350,10 @@ func parseChangedFilesParallel(
 	for i, err := range errs {
 		if err != nil {
 			return nil, extractorCounts{}, err
+		}
+		if results[i].Language == astroLanguage {
+			counts.astroFiles++
+			counts.astroRegionBlockers += int64(len(results[i].RegionBlockers))
 		}
 		switch results[i].Extractor {
 		case ExtractorGoAST:

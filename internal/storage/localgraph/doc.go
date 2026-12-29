@@ -7,7 +7,11 @@
 // non-Go languages use direct go-tree-sitter AST extraction under CGO_ENABLED=1
 // (with C3.8 per-language differential parity tracking via
 // ParityProvenTreeSitterLanguages) and fall back to the pure-Go lexical
-// extractor under CGO_ENABLED=0.
+// extractor under CGO_ENABLED=0. Astro components (.astro, language "astro")
+// are split by the pure-Go astro subpackage into a line-preserving masked
+// TypeScript buffer for the same extractors, get one "component" node per
+// file, and persist unanalyzable regions as skipped_source_file
+// exactness_blockers rows folded into the skipped_file_blockers meta row.
 //
 // Core owns the write/index/SCIP/compiler-exact surface
 // (ResolveWorktreeIdentity, Open, IndexWorktree, IngestSCIP, AnalyzeGo,

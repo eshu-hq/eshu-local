@@ -119,7 +119,7 @@ func resolveSingleRef(
 
 	cands := filterCandidatesForEdgeKind(
 		filterCandidatesByLanguage(rctx.candidatesByName[ref.TargetName], meta.Language),
-		ref.EdgeKind,
+		ref.EdgeKind, meta.Language,
 	)
 	if len(cands) == 0 {
 		return resolvedEdge{}, false
@@ -152,6 +152,11 @@ func resolveSingleRef(
 		target, method, ok = resolveUnqualified(meta, ref, cands, fileImports, rctx)
 	}
 	if !ok {
+		return resolvedEdge{}, false
+	}
+	// Astro components are only usable through an import, so a component
+	// target bound by name alone is a guess and emits no edge.
+	if target.Kind == astroComponentKind && method != ResolutionImportBinding {
 		return resolvedEdge{}, false
 	}
 

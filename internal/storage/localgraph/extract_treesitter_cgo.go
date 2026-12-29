@@ -60,7 +60,7 @@ var defaultTSPool = &tsParserPool{
 }
 
 func nonGoExtractorForLanguage(lang string) string {
-	if _, ok := tsGrammarLoaders[lang]; ok {
+	if _, ok := tsGrammarLoaders[extractionLanguage(lang)]; ok {
 		return ExtractorTreeSitter
 	}
 	return ExtractorLexical
@@ -156,6 +156,9 @@ func extractTreeSitterFile(base extractedFile, src []byte) extractedFile {
 	root := tree.RootNode()
 	if root == nil {
 		return base
+	}
+	if root.HasError() {
+		base.SyntaxErrorLine = max(1, tsFirstErrorLine(root))
 	}
 
 	ext := &tsExtractor{
@@ -478,4 +481,19 @@ func (e *tsExtractor) collectChildKindsText(n *tree_sitter.Node, kinds ...string
 		}
 	}
 	return strings.Join(parts, " ")
+}
+
+// tsFirstErrorLine returns the line of the first ERROR/MISSING node, or 0.
+func tsFirstErrorLine(n *tree_sitter.Node) int {
+	if n.IsError() || n.IsMissing() {
+		return tsStartLine(n)
+	}
+	for i := uint(0); i < n.ChildCount(); i++ {
+		if ch := n.Child(i); ch != nil && (ch.HasError() || ch.IsMissing()) {
+			if line := tsFirstErrorLine(ch); line > 0 {
+				return line
+			}
+		}
+	}
+	return 0
 }

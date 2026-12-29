@@ -9,6 +9,8 @@ import (
 	"path"
 	"regexp"
 	"strings"
+
+	"github.com/eshu-hq/eshu-local/internal/storage/localgraph/astro"
 )
 
 type extractedNode struct {
@@ -48,6 +50,18 @@ type extractedFile struct {
 	ModulePath  string
 	Nodes       []extractedNode
 	RawRefs     []extractedRawRef
+	// SyntaxErrorLine is the first line tree-sitter could not parse (0 when
+	// the parse was clean or the extractor cannot tell).
+	SyntaxErrorLine int
+	// RegionBlockers lists source regions that could not be analyzed; they
+	// persist as exactness_blockers rows and surface as partial coverage.
+	RegionBlockers []regionBlocker
+}
+
+// regionBlocker is one unanalyzed source region of an indexed file.
+type regionBlocker struct {
+	Line   int
+	Detail string
 }
 
 func fileModuleUID(relPath string) string {
@@ -124,6 +138,9 @@ func extractFileContent(relPath, contentHash, language, extractor string, src []
 		ModulePath:  modulePath,
 	}
 
+	if language == astroLanguage {
+		return extractAstroFile(base, src)
+	}
 	switch extractor {
 	case ExtractorGoAST:
 		return extractGoFile(base, src)
@@ -250,4 +267,199 @@ func detectHeaderLanguage(relPath, language string, src []byte) string {
 		}
 	}
 	return "c"
+}
+
+const (
+	// astroLanguage labels .astro files and their nodes. It is deliberately
+	// not a parity-proven language, so readers never claim exact truth for it.
+	astroLanguage = "astro"
+	// astroHostLanguage is the extractor language for astro code regions.
+	astroHostLanguage = "typescript"
+	// astroComponentKind is the node kind of the per-file component symbol.
+	astroComponentKind = "component"
+)
+
+// extractionLanguage maps a file language to the language whose extractor
+// parses it.
+func extractionLanguage(lang string) string {
+	if lang == astroLanguage {
+		return astroHostLanguage
+	}
+	return lang
+}
+
+// extractAstroFile indexes an Astro component: its frontmatter and client
+// <script> regions run through the TypeScript extractor on a line-preserving
+// masked buffer (so lines are the original .astro lines), the file gets one
+// component node named after its stem, template refs are attributed to that
+// node, and unanalyzable regions become region blockers.
+func extractAstroFile(base extractedFile, src []byte) extractedFile {
+	doc := astro.Parse(src)
+	code := doc.CodeSource(src)
+	host := base
+	host.Language = astroHostLanguage
+	var out extractedFile
+	if base.Extractor == ExtractorTreeSitter {
+		out = extractTreeSitterFile(host, code)
+	} else {
+		out = extractLexicalFile(host, code)
+	}
+	out.Language = astroLanguage
+	for i := range out.Nodes {
+		out.Nodes[i].Language = astroLanguage
+	}
+
+	callerUID := fileModuleUID(base.Path)
+	if node, ok := astroComponentNode(out); ok {
+		for i := range out.RawRefs {
+			if out.RawRefs[i].SourceUID == callerUID && out.RawRefs[i].EdgeKind != EdgeKindImports {
+				out.RawRefs[i].SourceUID = node.UID
+			}
+		}
+		out.Nodes = append(out.Nodes, node)
+		callerUID = node.UID
+	}
+
+	refs := doc.TemplateRefs
+	if out.Extractor == ExtractorLexical {
+		refs = append(refs, astroTopLevelRefs(doc, code, out.Nodes)...)
+	}
+	imports := make(map[string]string)
+	for _, r := range out.RawRefs {
+		if r.EdgeKind == EdgeKindImports && r.Qualifier != "" {
+			imports[r.Qualifier] = r.TargetName
+		}
+	}
+	for _, r := range refs {
+		if raw, ok := astroRawRef(r, callerUID, base.Path, imports); ok {
+			out.RawRefs = append(out.RawRefs, raw)
+		}
+	}
+	out.RawRefs = dedupRawRefs(out.RawRefs)
+	out.RegionBlockers = astroRegionBlockers(doc, out.SyntaxErrorLine)
+	return out
+}
+
+// astroComponentNode builds the component node for an .astro file unless an
+// explicit top-level declaration already owns the component name.
+func astroComponentNode(f extractedFile) (extractedNode, bool) {
+	name := strings.TrimSuffix(path.Base(f.Path), path.Ext(f.Path))
+	if name == "" {
+		return extractedNode{}, false
+	}
+	for _, n := range f.Nodes {
+		if n.Name == name && n.Receiver == "" {
+			return extractedNode{}, false
+		}
+	}
+	return extractedNode{
+		UID:        f.Path + ":" + astroComponentKind + ":" + name,
+		Path:       f.Path,
+		Name:       name,
+		Qualified:  qualifiedSymbolName(f.ModulePath, "", name),
+		Kind:       astroComponentKind,
+		Language:   astroLanguage,
+		Extractor:  f.Extractor,
+		Exported:   true,
+		IsTest:     isLexicalTestFile(f.Path, astroHostLanguage),
+		StartLine:  1,
+		EndLine:    max(1, f.LineCount),
+		Signature:  "astro component " + name,
+		ModulePath: f.ModulePath,
+	}, true
+}
+
+// astroTopLevelRefs scans code-region lines outside every extracted
+// declaration. The lexical extractor only scans declaration bodies, so this
+// keeps top-level calls such as addEventListener('click', hideBadge) in
+// parity with the tree-sitter path.
+func astroTopLevelRefs(doc astro.Document, code []byte, nodes []extractedNode) []astro.Ref {
+	lineCount := countLines(code)
+	covered := make([]bool, lineCount+2)
+	for _, n := range nodes {
+		if n.Kind == astroComponentKind {
+			continue
+		}
+		for l := max(1, n.StartLine); l <= min(n.EndLine, lineCount); l++ {
+			covered[l] = true
+		}
+	}
+	starts := []int{0}
+	for i, c := range code {
+		if c == '\n' {
+			starts = append(starts, i+1)
+		}
+	}
+	var refs []astro.Ref
+	for _, r := range doc.Regions {
+		runStart := -1
+		for line := r.StartLine; line <= r.EndLine && line <= len(starts); line++ {
+			lineOff := max(r.Start, starts[line-1])
+			if covered[line] {
+				if runStart >= 0 {
+					refs = append(refs, astro.ScanCode(code, runStart, lineOff)...)
+					runStart = -1
+				}
+				continue
+			}
+			if runStart < 0 {
+				runStart = lineOff
+			}
+		}
+		if runStart >= 0 && runStart < r.End {
+			refs = append(refs, astro.ScanCode(code, runStart, r.End)...)
+		}
+	}
+	return refs
+}
+
+// astroRawRef converts one template ref into a raw ref. Component tags are
+// CALLS (rendering invokes the component); a tag whose default import comes
+// from another .astro file targets that file's component name and keeps the
+// local alias as the import qualifier.
+func astroRawRef(r astro.Ref, sourceUID, relPath string, imports map[string]string) (extractedRawRef, bool) {
+	raw := extractedRawRef{
+		SourceUID: sourceUID, SourcePath: relPath, EdgeKind: EdgeKindCalls,
+		TargetName: r.Name, Qualifier: r.Qualifier, Line: r.Line,
+	}
+	switch r.Kind {
+	case astro.RefComponent:
+		if spec, ok := imports[r.Name]; ok && r.Qualifier == "" && strings.EqualFold(path.Ext(spec), ".astro") {
+			if stem := strings.TrimSuffix(path.Base(spec), path.Ext(spec)); stem != "" && stem != r.Name {
+				raw.TargetName, raw.Qualifier = stem, r.Name
+			}
+		}
+	case astro.RefCall:
+		if r.Qualifier == "" && isCallKeyword(astroHostLanguage, r.Name) {
+			return extractedRawRef{}, false
+		}
+	case astro.RefReference:
+		raw.EdgeKind = EdgeKindReferences
+	default:
+		return extractedRawRef{}, false
+	}
+	return raw, true
+}
+
+// astroRegionBlockers renders parser diagnostics and a tree-sitter syntax
+// error as region blockers whose detail starts with "astro <reason>".
+func astroRegionBlockers(doc astro.Document, syntaxErrorLine int) []regionBlocker {
+	var out []regionBlocker
+	for _, d := range doc.Diagnostics {
+		out = append(out, regionBlocker{
+			Line:   d.Line,
+			Detail: fmt.Sprintf("astro %s at line %d: %s", d.Reason, d.Line, d.Detail),
+		})
+	}
+	if syntaxErrorLine > 0 {
+		kind := doc.RegionKindAtLine(syntaxErrorLine)
+		if kind == "" {
+			kind = "code"
+		}
+		out = append(out, regionBlocker{
+			Line:   syntaxErrorLine,
+			Detail: fmt.Sprintf("astro syntax_error at line %d: %s region does not parse as TypeScript", syntaxErrorLine, kind),
+		})
+	}
+	return out
 }
