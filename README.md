@@ -28,3 +28,9 @@ CGO_ENABLED=0 go build ./cmd/eshu-local
 ```sh
 make ci
 ```
+
+## Documentation
+
+- [Telemetry reference](docs/reference/telemetry.md) — canonical `stderr` JSON logging, `stdout` purity, `localgraph` events, and local CLI telemetry scope.
+- [Contributing](CONTRIBUTING.md) — local gates, CGO vs non-CGO builds, boundary rules, and CI expectations.
+- [Agent rules](AGENTS.md) — module boundaries, file caps, and verification requirements.

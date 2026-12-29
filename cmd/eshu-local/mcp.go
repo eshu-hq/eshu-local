@@ -26,6 +26,10 @@ var buildVersion = buildinfo.AppVersion()
 //
 //nolint:gochecknoglobals // CLI seam, mirrors the monorepo runner vars.
 var serveStdioFn = func(ctx context.Context, opts localMCPOptions, in io.Reader, out io.Writer) error {
+	return serveStdioWithStderr(ctx, opts, in, out, os.Stderr)
+}
+
+func serveStdioWithStderr(ctx context.Context, opts localMCPOptions, in io.Reader, out, errOut io.Writer) error {
 	root := strings.TrimSpace(opts.Worktree)
 	if root == "" {
 		cwd, err := os.Getwd()
@@ -39,7 +43,7 @@ var serveStdioFn = func(ctx context.Context, opts localMCPOptions, in io.Reader,
 		root = resolved
 	}
 
-	logger := slog.New(slog.NewJSONHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn}))
+	logger := newLocalLogger("mcp", "stdio", errOut)
 	cfg := localmcp.Config{
 		WorktreeRoot:    opts.Worktree,
 		Surface:         localmcp.Surface(opts.Surface),
