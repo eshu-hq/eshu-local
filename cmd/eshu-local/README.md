@@ -9,3 +9,11 @@ Commands:
 - `eshu-local hooks install|snippet` — git auto-refresh hooks and MCP client snippets.
 - `eshu-local mcp` — in-process stdio MCP server via `eshu-mcp/localmcp` (auto-index refresh calls `localgraph.Store.IndexWorktree` in-process).
 - `eshu-local version` — print the version.
+
+## Logging
+
+Diagnostics are written as canonical `eshu-sdk` structured JSON records to
+`stderr` (`service_name="eshu-local"`, `service_namespace="eshu"`), keeping
+`stdout` clean for CLI output and stdio MCP JSON-RPC frames. The default level
+is `WARN` and can be adjusted with `ESHU_LOG_LEVEL` (`info`, `warn`, `error`).
+See [docs/reference/telemetry.md](../../docs/reference/telemetry.md).

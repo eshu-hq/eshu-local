@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"log/slog"
 	"os"
 	"strings"
 
@@ -36,9 +35,9 @@ func resolveLocalWorktreeIdentity(explicitRoot string) (localgraph.WorktreeIdent
 }
 
 // openLocalGraphStore opens the rebuildable local SQLite store bound to a
-// resolved worktree identity with CLI warn-level structured logging.
+// resolved worktree identity with canonical stderr structured JSON logging.
 func openLocalGraphStore(ctx context.Context, cmd *cobra.Command, identity localgraph.WorktreeIdentity) (*localgraph.Store, error) {
-	logger := slog.New(slog.NewJSONHandler(cmd.ErrOrStderr(), &slog.HandlerOptions{Level: slog.LevelWarn}))
+	logger := newLocalLogger("localgraph", "cli", cmd.ErrOrStderr())
 	store, err := localgraph.Open(
 		ctx,
 		identity.DBPath,
