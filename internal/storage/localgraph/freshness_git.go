@@ -15,6 +15,8 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+
+	"github.com/eshu-hq/eshu-sdk/runtimecontract/exactdeadcode"
 )
 
 func worktreeCleanMetaKey(worktreeID string) string {
@@ -203,13 +205,22 @@ func upsertUnsupportedFilesTx(
 	return nil
 }
 
+// upsertSkippedFileBlockersTx writes the skipped_file_blockers meta row: the
+// discovery/hash skips plus one entry per indexed .astro file that still has
+// an unanalyzed-region row in exactness_blockers. Folding inside the write
+// transaction keeps unchanged partial files disclosed on every pass, and the
+// files cascade retracts them on edit or delete.
 func upsertSkippedFileBlockersTx(
 	ctx context.Context,
 	tx *sql.Tx,
 	worktreeID string,
 	blockers []SkippedFileBlocker,
 ) error {
-	normalized := mergeSkippedFileBlockers(blockers, nil)
+	regionBlockers, err := loadAstroRegionBlockersTx(ctx, tx, worktreeID)
+	if err != nil {
+		return err
+	}
+	normalized := mergeSkippedFileBlockers(blockers, regionBlockers)
 	encoded, err := json.Marshal(normalized)
 	if err != nil {
 		return fmt.Errorf("marshal skipped file blockers: %w", err)
@@ -226,7 +237,9 @@ func upsertSkippedFileBlockersTx(
 }
 
 // mergeSkippedFileBlockers returns a non-nil, Path-deduplicated, sorted union
-// of two blocker slices so skipped_file_blockers and skipped_files stay 1:1.
+// of two blocker slices; the first blocker seen for a path wins. Discovery and
+// hash skips stay 1:1 with skipped_files; partially analyzed indexed files
+// add entries only here, so len(skipped_files) <= len(skipped_file_blockers).
 func mergeSkippedFileBlockers(a, b []SkippedFileBlocker) []SkippedFileBlocker {
 	byPath := make(map[string]SkippedFileBlocker, len(a)+len(b))
 	for _, blk := range a {
@@ -261,4 +274,90 @@ func skippedBlockerPaths(blockers []SkippedFileBlocker) []string {
 		paths[i] = blk.Path
 	}
 	return paths
+}
+
+// skippedFilesMetaKey names the meta row holding the JSON-encoded sorted
+// list of source files skipped for size-cap or hash/read failures.
+func skippedFilesMetaKey(worktreeID string) string { return "skipped_files:" + worktreeID }
+
+// upsertSkippedFilesTx atomically replaces the skipped-files record for a
+// worktree inside an existing write transaction.
+func upsertSkippedFilesTx(ctx context.Context, tx *sql.Tx, worktreeID string, paths []string) error {
+	sorted := make([]string, len(paths))
+	copy(sorted, paths)
+	sort.Strings(sorted)
+	encoded, err := json.Marshal(sorted)
+	if err != nil {
+		return fmt.Errorf("marshal skipped files: %w", err)
+	}
+	if _, err := tx.ExecContext(
+		ctx,
+		`INSERT INTO meta(key, value) VALUES (?, ?)
+		 ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+		skippedFilesMetaKey(worktreeID), string(encoded),
+	); err != nil {
+		return fmt.Errorf("upsert skipped files meta: %w", err)
+	}
+	return nil
+}
+
+// insertRegionBlockersTx persists unanalyzed source regions of freshly parsed
+// files as skipped_source_file exactness_blockers rows owned by the files row
+// (ON DELETE CASCADE), so re-parse and deletion retract them.
+func insertRegionBlockersTx(ctx context.Context, tx *sql.Tx, worktreeID string, parsed []extractedFile) error {
+	var stmt *sql.Stmt
+	defer func() {
+		if stmt != nil {
+			_ = stmt.Close()
+		}
+	}()
+	for _, f := range parsed {
+		for _, b := range f.RegionBlockers {
+			if stmt == nil {
+				var err error
+				stmt, err = tx.PrepareContext(ctx, `
+					INSERT OR IGNORE INTO exactness_blockers(worktree_id, path, blocker_kind, line, detail)
+					VALUES (?, ?, ?, ?, ?)`)
+				if err != nil {
+					return fmt.Errorf("prepare insert region blocker: %w", err)
+				}
+			}
+			if _, err := stmt.ExecContext(ctx, worktreeID, f.Path, exactdeadcode.BlockerSkippedSourceFile, b.Line, b.Detail); err != nil {
+				return fmt.Errorf("insert region blocker %q: %w", f.Path, err)
+			}
+		}
+	}
+	return nil
+}
+
+// loadAstroRegionBlockersTx returns the region blockers of indexed .astro
+// files ordered by path then line, so the earliest region per file wins the
+// path-deduplicated meta entry.
+func loadAstroRegionBlockersTx(ctx context.Context, tx *sql.Tx, worktreeID string) ([]SkippedFileBlocker, error) {
+	rows, err := tx.QueryContext(ctx, `
+		SELECT b.path, b.detail
+		FROM exactness_blockers b
+		JOIN files f ON f.worktree_id = b.worktree_id AND f.path = b.path
+		WHERE b.worktree_id = ? AND b.blocker_kind = ? AND f.language = ?
+		ORDER BY b.path, b.line, b.detail`,
+		worktreeID, exactdeadcode.BlockerSkippedSourceFile, astroLanguage,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("query astro region blockers: %w", err)
+	}
+	defer func() {
+		_ = rows.Close()
+	}()
+	var out []SkippedFileBlocker
+	for rows.Next() {
+		blk := SkippedFileBlocker{BlockerKind: exactdeadcode.BlockerSkippedSourceFile}
+		if err := rows.Scan(&blk.Path, &blk.Detail); err != nil {
+			return nil, fmt.Errorf("scan astro region blocker: %w", err)
+		}
+		out = append(out, blk)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate astro region blockers: %w", err)
+	}
+	return out, nil
 }

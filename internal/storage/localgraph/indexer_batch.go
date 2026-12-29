@@ -165,9 +165,7 @@ func (s *Store) applyMultiBatchIndex(
 		if parseErr != nil {
 			return incrementalTxResult{}, fmt.Errorf("parse file batch: %w", parseErr)
 		}
-		totalCounts.goAST += batchCounts.goAST
-		totalCounts.treeSitter += batchCounts.treeSitter
-		totalCounts.lexical += batchCounts.lexical
+		totalCounts.add(batchCounts)
 
 		batchPaths := make([]string, len(batch))
 		for i, f := range batch {

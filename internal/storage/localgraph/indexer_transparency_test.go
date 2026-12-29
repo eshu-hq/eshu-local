@@ -92,14 +92,14 @@ func TestUnsupportedFilesTrackingAndReset(t *testing.T) {
 	t.Run("synthetic 10-unsupported-file repo and reset on 0-change pass", func(t *testing.T) {
 		repoDir := t.TempDir()
 		writeTestFiles(t, repoDir, map[string]string{
-			".gitignore": "ignored.astro\nignored_dir/\n", "NOTES.md": "# Docs\n",
+			".gitignore": "ignored.nix\nignored_dir/\n", "NOTES.md": "# Docs\n",
 			"package.json": "{}\n", "src/real.ts": "export function realFn() { return 1; }\n",
-			"ignored.astro": "---\n---\n<div>ignored</div>\n", "ignored_dir/skip.sql": "SELECT 1;\n",
+			"ignored.nix": "---\n---\n<div>ignored</div>\n", "ignored_dir/skip.sql": "SELECT 1;\n",
 			"node_modules/pkg/schema.yaml": "name: dep\n", "build/pruned.groovy": "println 'pruned'\n",
 		})
 
 		unsupportedFiles := []string{
-			"web/page.astro", "web/App.vue", "web/Widget.svelte",
+			"web/page.dart", "web/App.vue", "web/Widget.svelte",
 			"infra/main.tf", "infra/policy.hcl", "deploy/values.yaml",
 			"db/schema.sql", "jvm/Service.scala", "ci/pipeline.groovy", "scripts/tool.pl",
 		}
@@ -110,7 +110,7 @@ func TestUnsupportedFilesTrackingAndReset(t *testing.T) {
 		store := openTransparencyStore(t, "unsupported.sqlite")
 		stats := mustIndex(t, store, IndexOptions{WorktreeRoot: repoDir})
 		wantByExt := map[string]int{
-			".astro": 1, ".vue": 1, ".svelte": 1, ".tf": 1, ".hcl": 1,
+			".dart": 1, ".vue": 1, ".svelte": 1, ".tf": 1, ".hcl": 1,
 			".yaml": 1, ".sql": 1, ".scala": 1, ".groovy": 1, ".pl": 1,
 		}
 		if stats.FilesIndexed != 1 || stats.FilesSkipped != 0 || stats.UnsupportedFiles != 10 {

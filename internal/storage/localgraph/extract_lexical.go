@@ -385,7 +385,7 @@ func stripJSTSSourceExt(s string) (stem, ext string, ok bool) {
 	}
 	lowerExt := strings.ToLower(rawExt)
 	switch lowerExt {
-	case ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts":
+	case ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts", ".astro":
 		stem = strings.TrimSuffix(s, rawExt)
 		if stem == "" || strings.HasSuffix(stem, "/") || strings.HasSuffix(stem, ".") {
 			return s, "", false

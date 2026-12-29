@@ -25,6 +25,10 @@ func languagesCompatible(srcLang, dstLang string) bool {
 		return dstLang == "cpp"
 	case "cpp":
 		return dstLang == "c"
+	case astroLanguage:
+		// One-way: astro code imports TS/JS, but TS/JS never binds to astro
+		// component nodes.
+		return dstLang == "typescript" || dstLang == "javascript"
 	default:
 		return false
 	}
@@ -55,7 +59,7 @@ func filterOutMethods(cands []candidateNode) []candidateNode {
 
 func isExplicitReceiverLanguage(lang string) bool {
 	switch lang {
-	case "go", "php", "python", "javascript", "typescript", "rust":
+	case "go", "php", "python", "javascript", "typescript", "rust", astroLanguage:
 		return true
 	default:
 		return false
@@ -94,7 +98,7 @@ func isStdlibQualifier(lang, qualifier string) bool {
 			"tempfile", "hashlib", "uuid", "dataclasses", "enum":
 			return true
 		}
-	case "javascript", "typescript":
+	case "javascript", "typescript", astroLanguage:
 		switch qualifier {
 		case "Object", "Array", "Math", "JSON", "Promise",
 			"Number", "String", "Date", "Reflect", "console",
@@ -148,7 +152,10 @@ func isPythonPropertyGetter(c candidateNode) bool {
 	return false
 }
 
-func filterCandidatesForEdgeKind(cands []candidateNode, edgeKind string) []candidateNode {
+// filterCandidatesForEdgeKind keeps candidates that can be the target of
+// edgeKind. Astro component nodes are CALLS targets only for refs from astro
+// files (rendering <Badge /> invokes the component).
+func filterCandidatesForEdgeKind(cands []candidateNode, edgeKind, srcLang string) []candidateNode {
 	if len(cands) == 0 {
 		return nil
 	}
@@ -156,7 +163,8 @@ func filterCandidatesForEdgeKind(cands []candidateNode, edgeKind string) []candi
 	case EdgeKindCalls:
 		out := make([]candidateNode, 0, len(cands))
 		for _, c := range cands {
-			if c.Kind != "function" && c.Kind != "method" && c.Kind != "class" {
+			isAstroComponent := c.Kind == astroComponentKind && srcLang == astroLanguage
+			if c.Kind != "function" && c.Kind != "method" && c.Kind != "class" && !isAstroComponent {
 				continue
 			}
 			if isPythonPropertyGetter(c) {

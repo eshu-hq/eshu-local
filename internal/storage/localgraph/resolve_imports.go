@@ -159,7 +159,23 @@ func candidateMatchesAnyImport(
 }
 
 func isJSTSLanguage(lang string) bool {
-	return lang == "javascript" || lang == "typescript"
+	return lang == "javascript" || lang == "typescript" || lang == astroLanguage
+}
+
+// isAstroPath reports whether p names an .astro component. Extensionless
+// specifiers never resolve to .astro files (bundlers require the extension).
+func isAstroPath(p string) bool {
+	return strings.EqualFold(path.Ext(p), ".astro")
+}
+
+func withoutAstroEntries(entries []indexedFileEntry) []indexedFileEntry {
+	out := make([]indexedFileEntry, 0, len(entries))
+	for _, e := range entries {
+		if !isAstroPath(e.Path) {
+			out = append(out, e)
+		}
+	}
+	return out
 }
 
 func esmExtensionCompatible(impExt, candExt string) bool {
@@ -182,6 +198,8 @@ func esmExtensionCompatible(impExt, candExt string) bool {
 		return candExt == ".mts" || candExt == ".ts"
 	case ".cts":
 		return candExt == ".cts" || candExt == ".ts"
+	case ".astro":
+		return candExt == ".astro"
 	default:
 		return false
 	}
@@ -207,10 +225,10 @@ func matchRelativeJSTSModule(meta fileResolveMeta, impPath string, rctx resolveC
 	if moduleHasCompatibleLanguage(rctx, resolved, meta.Language) {
 		return resolved, true
 	}
-	if mod, ok := uniqueCompatibleModuleFromEntries(rctx.filesNoExt[resolved], meta.Language); ok {
+	if mod, ok := uniqueCompatibleModuleFromEntries(withoutAstroEntries(rctx.filesNoExt[resolved]), meta.Language); ok {
 		return mod, true
 	}
-	if mod, ok := uniqueCompatibleModuleFromEntries(rctx.filesNoExt[resolved+"/index"], meta.Language); ok {
+	if mod, ok := uniqueCompatibleModuleFromEntries(withoutAstroEntries(rctx.filesNoExt[resolved+"/index"]), meta.Language); ok {
 		return mod, true
 	}
 	return "", false
@@ -232,6 +250,9 @@ func candidateMatchesRelativeJSTSImport(
 		}
 		candStem, candExt, candHasExt := stripJSTSSourceExt(c.Path)
 		return candHasExt && candStem == stem && esmExtensionCompatible(impExt, candExt)
+	}
+	if isAstroPath(c.Path) {
+		return false
 	}
 	noExt := strings.TrimSuffix(c.Path, path.Ext(c.Path))
 	return noExt == resolved || noExt == resolved+"/index" || c.ModulePath == resolved

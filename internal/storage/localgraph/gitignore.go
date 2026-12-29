@@ -55,10 +55,10 @@ var extLanguageMap = map[string]string{
 	".kt":    "kotlin",
 	".kts":   "kotlin",
 	".swift": "swift",
+	".astro": "astro",
 }
 
 var unsupportedSourceExtensions = map[string]struct{}{
-	".astro":   {},
 	".vue":     {},
 	".svelte":  {},
 	".tf":      {},
