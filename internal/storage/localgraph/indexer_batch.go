@@ -5,9 +5,16 @@ package localgraph
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
+	"os"
+	"path"
+	"strings"
+	"sync"
 	"time"
 )
 
@@ -291,7 +298,7 @@ func (s *Store) finalizeMultiBatchTx(
 			affectedCallers = changedPaths
 		} else {
 			affectedCallers, err = findAffectedCallerPaths(
-				ctx, tx, id.WorktreeID, changedPaths, affectedNamesSet, changedModules,
+				ctx, tx, id.WorktreeID, changedPaths, deletedPaths, affectedNamesSet, changedModules,
 			)
 			if err != nil {
 				return s.wrapDBErr("find affected caller paths", err)
@@ -340,4 +347,132 @@ func (s *Store) finalizeMultiBatchTx(
 		return incrementalTxResult{}, err
 	}
 	return res, nil
+}
+
+func expandImportAffectedCallers(ctx context.Context, tx *sql.Tx, worktreeID string, changedPaths, deletedPaths, changedModules []string, callerSet map[string]struct{}) error {
+	modSet, baseSet := make(map[string]struct{}, len(changedModules)), make(map[string]struct{}, len(changedModules))
+	changedNoExt, reexportFiles := make(map[string]struct{}, (len(changedPaths)+len(deletedPaths))*2), make(map[string]bool)
+	addFile := func(p string) {
+		delete(reexportFiles, p)
+		noExt, _, _ := stripJSTSSourceExt(p)
+		changedNoExt[noExt] = struct{}{}
+		if path.Base(noExt) == "index" {
+			changedNoExt[path.Dir(noExt)] = struct{}{}
+		}
+	}
+	for _, mod := range changedModules {
+		modSet[mod] = struct{}{}
+		if base := path.Base(mod); base != "" && base != "." {
+			baseSet[base] = struct{}{}
+		}
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT source_path, target_name, qualifier FROM raw_refs WHERE worktree_id = ? AND edge_kind = ?`, worktreeID, EdgeKindImports)
+	if err != nil {
+		return fmt.Errorf("query import raw_refs: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	type impEdge struct{ src, target string }
+	var imports []impEdge
+	for rows.Next() {
+		var src, target, qual string
+		if scanErr := rows.Scan(&src, &target, &qual); scanErr != nil {
+			return fmt.Errorf("scan import raw_ref: %w", scanErr)
+		}
+		if strings.HasPrefix(qual, "reexport:") {
+			reexportFiles[src] = true
+		}
+		imports = append(imports, impEdge{src: src, target: target})
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("iterate import raw_refs: %w", err)
+	}
+	for _, p := range changedPaths {
+		addFile(p)
+	}
+	for _, p := range deletedPaths {
+		addFile(p)
+	}
+	for range maxBarrelHopDepth + 1 {
+		added := false
+		for _, e := range imports {
+			if _, seen := callerSet[e.src]; seen && !reexportFiles[e.src] {
+				continue
+			}
+			_, hitMod := modSet[e.target]
+			_, hitBase := baseSet[path.Base(e.target)]
+			hitRel := false
+			if !hitMod && !hitBase && strings.HasPrefix(e.target, ".") {
+				res, _, _ := stripJSTSSourceExt(path.Clean(path.Join(relativeModulePath(e.src), e.target)))
+				_, hitRel = changedNoExt[res]
+			}
+			if hitMod || hitBase || hitRel {
+				callerSet[e.src] = struct{}{}
+				if reexportFiles[e.src] {
+					addFile(e.src)
+					added = true
+				}
+			}
+		}
+		if !added {
+			break
+		}
+	}
+	return nil
+}
+
+func hashFilesParallel(
+	ctx context.Context,
+	discovered []discoveredFile,
+	indices []int,
+	workers int,
+) []error {
+	errs := make([]error, len(indices))
+	if workers > len(indices) {
+		workers = len(indices)
+	}
+	jobs := make(chan int, len(indices))
+	for pos := range indices {
+		jobs <- pos
+	}
+	close(jobs)
+
+	var wg sync.WaitGroup
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for pos := range jobs {
+				if ctx.Err() != nil {
+					errs[pos] = ctx.Err()
+					return
+				}
+				idx := indices[pos]
+				h, hErr := hashFileSHA256(discovered[idx].AbsPath)
+				if hErr != nil {
+					errs[pos] = hErr
+					continue
+				}
+				discovered[idx].ContentHash = h
+			}
+		}()
+	}
+	wg.Wait()
+	return errs
+}
+
+func hashFileSHA256(absPath string) (string, error) {
+	// #nosec G304 -- absPath is discovered by walking the configured worktreeRoot.
+	f, err := os.Open(absPath)
+	if err != nil {
+		return "", fmt.Errorf("open %q: %w", absPath, err)
+	}
+	defer func() {
+		_ = f.Close()
+	}()
+
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return "", fmt.Errorf("hash %q: %w", absPath, err)
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
 }

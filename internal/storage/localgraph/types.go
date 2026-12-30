@@ -164,3 +164,66 @@ type DeadCodeOptions struct {
 	WorktreeRoot string
 	Options      exactdeadcode.Options
 }
+
+type candidateNode struct {
+	UID        string
+	Path       string
+	Name       string
+	Kind       string
+	Language   string
+	Exported   bool
+	Signature  string
+	Receiver   string
+	ModulePath string
+}
+
+type fileResolveMeta struct {
+	Path       string
+	Language   string
+	Extractor  string
+	ModulePath string
+}
+
+type indexedFileEntry struct {
+	Path       string
+	ModulePath string
+	Language   string
+}
+
+type lexImportCacheKey struct {
+	Language string
+	NormImp  string
+}
+
+type resolvedEdge struct {
+	SourceUID        string
+	TargetUID        string
+	EdgeKind         string
+	SourcePath       string
+	Line             int
+	ResolutionMethod string
+}
+
+type resolveContext struct {
+	candidatesByName map[string][]candidateNode
+	indexedModules   map[string]map[string]struct{} // modulePath -> language set
+	indexedFiles     map[string]indexedFileEntry    // relPath -> {Path, ModulePath, Language}
+	filesNoExt       map[string][]indexedFileEntry  // relPath without ext -> file entries
+	modBySuffix      map[string][]string            // suffix -> unique matching indexed modules
+	fileModBySuffix  map[string][]indexedFileEntry  // file no-ext suffix -> matching file entries
+	goImportCache    map[string]string              // impPath -> matched module ("" = miss)
+	lexImportCache   map[lexImportCacheKey]string   // (srcLang, normImp) -> matched module ("" = miss)
+	barrelReexports  map[string][]barrelReexport    // barrel file -> re-export entries
+	barrelHopCache   map[string][]barrelHopTarget   // (meta.Path, impPath, want) -> chased targets
+}
+
+type barrelReexport struct {
+	target       string
+	exportedName string
+	origName     string
+}
+
+type barrelHopTarget struct {
+	symName    string
+	directPath string
+}

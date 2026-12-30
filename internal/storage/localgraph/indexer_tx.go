@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"go/parser"
 	"go/token"
-	"path"
 	"path/filepath"
 	"strings"
 )
@@ -108,7 +107,7 @@ func (s *Store) applyParsedSingleTx(
 		affectedCallers = changedPaths
 	} else {
 		affectedCallers, err = findAffectedCallerPaths(
-			ctx, tx, id.WorktreeID, changedPaths, affectedNamesSet, changedModules,
+			ctx, tx, id.WorktreeID, changedPaths, deletedPaths, affectedNamesSet, changedModules,
 		)
 		if err != nil {
 			return incrementalTxResult{}, s.wrapDBErr("find affected caller paths", err)
@@ -314,71 +313,6 @@ func deleteFilesByPaths(ctx context.Context, tx *sql.Tx, worktreeID string, path
 	return nil
 }
 
-func findAffectedCallerPaths(
-	ctx context.Context,
-	tx *sql.Tx,
-	worktreeID string,
-	changedPaths []string,
-	affectedNamesSet map[string]struct{},
-	changedModules []string,
-) ([]string, error) {
-	callerSet := make(map[string]struct{}, len(changedPaths))
-	for _, p := range changedPaths {
-		callerSet[p] = struct{}{}
-	}
-
-	affectedNames := sortedMapKeys(affectedNamesSet)
-	for _, chunk := range chunkStrings(affectedNames, sqlInChunkSize) {
-		query, args := buildInQuery(
-			`SELECT DISTINCT source_path FROM raw_refs WHERE worktree_id = ? AND target_name IN (%s)`,
-			worktreeID, chunk,
-		)
-		if err := scanStringsIntoSet(ctx, tx, query, args, callerSet); err != nil {
-			return nil, err
-		}
-	}
-
-	if len(changedModules) > 0 {
-		modSet := make(map[string]struct{}, len(changedModules))
-		baseSet := make(map[string]struct{}, len(changedModules))
-		for _, mod := range changedModules {
-			modSet[mod] = struct{}{}
-			if base := path.Base(mod); base != "" && base != "." {
-				baseSet[base] = struct{}{}
-			}
-		}
-		rows, err := tx.QueryContext(
-			ctx,
-			`SELECT source_path, target_name FROM raw_refs WHERE worktree_id = ? AND edge_kind = ?`,
-			worktreeID, EdgeKindImports,
-		)
-		if err != nil {
-			return nil, fmt.Errorf("query import raw_refs: %w", err)
-		}
-		defer func() {
-			_ = rows.Close()
-		}()
-		for rows.Next() {
-			var srcPath, targetName string
-			if scanErr := rows.Scan(&srcPath, &targetName); scanErr != nil {
-				return nil, fmt.Errorf("scan import raw_ref: %w", scanErr)
-			}
-			if _, ok := modSet[targetName]; ok {
-				callerSet[srcPath] = struct{}{}
-				continue
-			}
-			if _, ok := baseSet[path.Base(targetName)]; ok {
-				callerSet[srcPath] = struct{}{}
-			}
-		}
-		if err := rows.Err(); err != nil {
-			return nil, fmt.Errorf("iterate import raw_refs: %w", err)
-		}
-	}
-
-	return sortedMapKeys(callerSet), nil
-}
-
 func reResolveEdgesForPaths(
 	ctx context.Context,
 	tx *sql.Tx,
@@ -440,6 +374,8 @@ func reResolveBatch(
 	if err != nil {
 		return err
 	}
+	reachableBarrels := collectReachableBarrelFiles(batch, fileMeta, refsByPath, *baseRctx)
+	expandBarrelTargetNames(targetNamesSet, baseRctx.barrelReexports, reachableBarrels)
 	candsByName, err := loadCandidatesForNames(ctx, tx, worktreeID, sortedMapKeys(targetNamesSet))
 	if err != nil {
 		return err
@@ -466,5 +402,81 @@ func reResolveBatch(
 		}
 	}
 	baseRctx.candidatesByName = nil
+	clear(baseRctx.barrelHopCache)
 	return nil
+}
+
+func collectReachableBarrelFiles(
+	batch []string,
+	fileMeta map[string]fileResolveMeta,
+	refsByPath map[string][]extractedRawRef,
+	rctx resolveContext,
+) map[string]struct{} {
+	if len(rctx.barrelReexports) == 0 {
+		return nil
+	}
+	reachable := make(map[string]struct{})
+	var frontier []string
+	enqueue := func(meta fileResolveMeta, impPath string) {
+		if !strings.HasPrefix(impPath, ".") {
+			return
+		}
+		for _, bf := range resolveJSTSImportFiles(meta, impPath, rctx) {
+			if len(rctx.barrelReexports[bf]) == 0 {
+				continue
+			}
+			if _, seen := reachable[bf]; !seen {
+				reachable[bf] = struct{}{}
+				frontier = append(frontier, bf)
+			}
+		}
+	}
+	for _, relPath := range batch {
+		meta, ok := fileMeta[relPath]
+		if !ok || !isJSTSLanguage(meta.Language) {
+			continue
+		}
+		for _, ref := range refsByPath[relPath] {
+			if ref.EdgeKind == EdgeKindImports {
+				enqueue(meta, ref.TargetName)
+			}
+		}
+	}
+	for depth := 1; depth < maxBarrelHopDepth && len(frontier) > 0; depth++ {
+		cur := frontier
+		frontier = nil
+		for _, bf := range cur {
+			entry := rctx.indexedFiles[bf]
+			bMeta := fileResolveMeta{Path: bf, Language: entry.Language, ModulePath: entry.ModulePath}
+			for _, re := range rctx.barrelReexports[bf] {
+				enqueue(bMeta, re.target)
+			}
+		}
+	}
+	return reachable
+}
+
+func expandBarrelTargetNames(names map[string]struct{}, reexports map[string][]barrelReexport, reachable map[string]struct{}) {
+	if len(names) == 0 || len(reachable) == 0 {
+		return
+	}
+	for range maxBarrelHopDepth {
+		added := false
+		for bf := range reachable {
+			for _, re := range reexports[bf] {
+				if re.exportedName == "*" || re.origName == "*" || re.origName == "default" || re.origName == re.exportedName {
+					continue
+				}
+				if _, ok := names[re.exportedName]; ok {
+					if _, exists := names[re.origName]; !exists {
+						names[re.origName] = struct{}{}
+						added = true
+					}
+				}
+			}
+		}
+		if !added {
+			break
+		}
+	}
 }

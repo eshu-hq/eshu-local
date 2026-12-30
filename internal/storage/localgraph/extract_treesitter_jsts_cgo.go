@@ -64,6 +64,8 @@ func (e *tsExtractor) walkJSTSNode(n *tree_sitter.Node, receiver, callerUID stri
 		e.extractJSTSJSXElement(n, receiver, callerUID)
 	case "jsx_expression":
 		e.extractJSTSJSXExpression(n, receiver, callerUID)
+	case "object":
+		e.extractJSTSObjectValueRefs(n, receiver, e.jstsEffectiveCaller(callerUID))
 	case "call_expression":
 		e.extractJSTSCall(n, receiver, callerUID)
 	case "new_expression":
@@ -126,28 +128,33 @@ func (e *tsExtractor) extractJSTSExport(n *tree_sitter.Node, receiver, callerUID
 	sourceNode := n.ChildByFieldName("source")
 	if sourceNode != nil {
 		// Re-export: export { a, b as c } from './mod' or export * from './mod'.
-		importPath := strings.Trim(e.text(sourceNode), `"'`)
-		if importPath != "" {
+		if importPath := strings.Trim(e.text(sourceNode), `"'`); importPath != "" {
 			e.addImport(importPath, defaultLexicalImportAlias(importPath), line)
+			hasExplicit := false
 			var visitExport func(cur *tree_sitter.Node)
 			visitExport = func(cur *tree_sitter.Node) {
 				if cur == nil {
 					return
 				}
 				switch cur.Kind() {
+				case "export_clause":
+					hasExplicit = true
 				case "export_specifier":
-					nameNode := cur.ChildByFieldName("name")
-					aliasNode := cur.ChildByFieldName("alias")
-					if nameNode != nil {
-						name := e.text(nameNode)
+					hasExplicit = true
+					name, alias := e.text(cur.ChildByFieldName("name")), e.text(cur.ChildByFieldName("alias"))
+					if name != "" {
 						e.addImport(importPath, name, line)
 						e.addReference(fileModuleUID(e.out.Path), "", name, line)
 					}
-					if aliasNode != nil {
-						e.addImport(importPath, e.text(aliasNode), line)
+					if alias != "" {
+						e.addImport(importPath, alias, line)
+						e.addImport(importPath, "reexport:"+alias+"="+name, line)
+					} else if name != "" {
+						e.addImport(importPath, "reexport:"+name+"="+name, line)
 					}
 					return
 				case "namespace_export":
+					hasExplicit = true
 					if id := tsFindFirstChildByKinds(cur, "identifier"); id != nil {
 						e.addImport(importPath, e.text(id), line)
 					}
@@ -158,6 +165,9 @@ func (e *tsExtractor) extractJSTSExport(n *tree_sitter.Node, receiver, callerUID
 				}
 			}
 			visitExport(n)
+			if !hasExplicit {
+				e.addImport(importPath, "reexport:*", line)
+			}
 		}
 		return
 	}
@@ -219,11 +229,7 @@ func (e *tsExtractor) extractJSTSExport(n *tree_sitter.Node, receiver, callerUID
 }
 
 func (e *tsExtractor) extractJSTSClass(n *tree_sitter.Node, exported bool, outerDecs string, topLevel bool, state *jstsWalkState) {
-	nameNode := n.ChildByFieldName("name")
-	if nameNode == nil {
-		nameNode = tsFindFirstChildByKinds(n, "type_identifier", "identifier")
-	}
-	name := e.text(nameNode)
+	name := e.jstsDeclName(n)
 	if name == "" {
 		return
 	}
@@ -270,11 +276,7 @@ func (e *tsExtractor) extractJSTSHeritage(heritage *tree_sitter.Node, uid string
 }
 
 func (e *tsExtractor) extractJSTSInterface(n *tree_sitter.Node, exported, topLevel bool, state *jstsWalkState) {
-	nameNode := n.ChildByFieldName("name")
-	if nameNode == nil {
-		nameNode = tsFindFirstChildByKinds(n, "type_identifier", "identifier")
-	}
-	name := e.text(nameNode)
+	name := e.jstsDeclName(n)
 	if name == "" {
 		return
 	}
@@ -292,11 +294,7 @@ func (e *tsExtractor) extractJSTSInterface(n *tree_sitter.Node, exported, topLev
 }
 
 func (e *tsExtractor) extractJSTSTypeOrEnum(n *tree_sitter.Node, exported, topLevel bool, state *jstsWalkState) {
-	nameNode := n.ChildByFieldName("name")
-	if nameNode == nil {
-		nameNode = tsFindFirstChildByKinds(n, "type_identifier", "identifier")
-	}
-	name := e.text(nameNode)
+	name := e.jstsDeclName(n)
 	if name == "" {
 		return
 	}

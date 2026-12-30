@@ -12,6 +12,10 @@
 // TypeScript buffer for the same extractors, get one "component" node per
 // file, and persist unanalyzable regions as skipped_source_file
 // exactness_blockers rows folded into the skipped_file_blockers meta row.
+// JS/TS barrel re-exports are encoded without schema changes as IMPORTS
+// raw_refs with reexport: qualifiers and resolved with cycle detection up to
+// 4 hops (export { default as Alias } matches same-named default declarations;
+// export * as ns namespace re-exports are not barrel-followed).
 //
 // Core owns the write/index/SCIP/compiler-exact surface
 // (ResolveWorktreeIdentity, Open, IndexWorktree, IngestSCIP, AnalyzeGo,

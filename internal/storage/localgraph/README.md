@@ -176,6 +176,16 @@ counters, and dead-code evaluation/exact/dead counters).
   ambiguous calls emit no edge. `EdgeKindImplements` (`IMPLEMENTS`) is emitted
   exclusively by `Store.AnalyzeGo`; heuristic and SCIP paths never emit
   `compiler_go` or `IMPLEMENTS`.
+- JS/TS barrel re-exports are encoded without schema changes as `IMPORTS`
+  `raw_refs` with `reexport:` qualifiers and resolved with cycle detection
+  bounded to 4 hops (`export { default as Alias }` matches same-named default
+  declarations; `export * as ns` namespace re-exports are recorded as module
+  imports and are not barrel-followed).
+- JS/TS object-literal property values and shorthand properties emit
+  `REFERENCES` edges so callback/handler maps retain reachability; as a known
+  heuristic trade-off, an unimported shorthand property or identifier value
+  whose name happens to match a repo-unique exported symbol in another file can
+  bind via Tier 4 (`repo_unique_name`).
 - Subpackages & shared engines: `astro` owns the pure-Go `.astro` region
   split, template-ref scan, and region diagnostics; `gotypecheck` owns module discovery, `go/types`
   edge and `IMPLEMENTS` extraction, combined SSA/RTA + workspace-only `go/types`
