@@ -387,8 +387,13 @@ func (e *tsExtractor) extractRustCall(n *tree_sitter.Node, implType, callerUID s
 		val := fn.ChildByFieldName("value")
 		if field != nil {
 			qual := ""
-			if val != nil && (val.Kind() == "identifier" || val.Kind() == "self") {
-				qual = e.text(val)
+			if val != nil {
+				if val.Kind() == "identifier" || val.Kind() == "self" {
+					qual = e.text(val)
+				}
+				if qual == "" {
+					qual = "*"
+				}
 			}
 			e.addCall(callerUID, implType, qual, e.text(field), line)
 		}

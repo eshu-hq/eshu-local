@@ -3,10 +3,7 @@
 
 package localgraph
 
-import (
-	"regexp"
-	"strings"
-)
+import "strings"
 
 func languagesCompatible(srcLang, dstLang string) bool {
 	if srcLang == "" || dstLang == "" {
@@ -218,6 +215,45 @@ func isCFnPtrRefName(name string) bool {
 	return !excluded
 }
 
+func isCIdentByte(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_'
+}
+
+func collectLexicalCParams(sig string) map[string]bool {
+	locals := make(map[string]bool)
+	open := strings.IndexByte(sig, '(')
+	closeIdx := -1
+	if open >= 0 {
+		closeIdx = matchBalancedParen(sig, open)
+	}
+	if closeIdx <= open+1 {
+		return locals
+	}
+	for _, p := range splitTopLevelCommas(sig[open+1 : closeIdx]) {
+		p = strings.TrimSpace(p)
+		if p == "" || p == "void" || p == "..." {
+			continue
+		}
+		if fp := strings.Index(p, "(*"); fp >= 0 {
+			if end := strings.IndexByte(p[fp+2:], ')'); end >= 0 {
+				if name := extractCDeclTokenIdent(p[fp+2 : fp+2+end]); name != "" {
+					locals[name] = true
+				}
+			}
+			continue
+		}
+		if br := strings.IndexByte(p, '['); br >= 0 {
+			p = p[:br]
+		}
+		if fields := strings.Fields(strings.ReplaceAll(p, "*", " ")); len(fields) >= 2 {
+			if last := fields[len(fields)-1]; isIdentifier(last) && !isCQualifier(last) {
+				locals[last] = true
+			}
+		}
+	}
+	return locals
+}
+
 // cFnPtrValueName extracts a bare callback name from a lexical value token
 // such as `c_cb`, `&c_cb`, `(c_cb)`, or `.fn = c_cb`.
 func cFnPtrValueName(raw string) string {
@@ -242,187 +278,69 @@ func cFnPtrValueName(raw string) string {
 	return ""
 }
 
-// hasSingleAssign reports whether s contains a single assignment '=' operator
-// (excluding '==', '!=', '<=', and '>=').
-func hasSingleAssign(s string) bool {
+func lastSingleAssignIndex(s string) int {
+	last := -1
 	for i := 0; i < len(s); i++ {
 		if s[i] != '=' {
 			continue
 		}
-		if i > 0 {
-			switch s[i-1] {
-			case '=', '!', '<', '>':
-				continue
-			}
+		if i > 0 && strings.ContainsAny(string(s[i-1]), "=!<>+-*/%&|^") {
+			continue
 		}
 		if i+1 < len(s) && s[i+1] == '=' {
 			i++
 			continue
 		}
-		return true
+		last = i
+	}
+	return last
+}
+
+// hasSingleAssign reports whether s contains a single assignment '=' operator
+// (excluding comparisons and compound assignments).
+func hasSingleAssign(s string) bool { return lastSingleAssignIndex(s) >= 0 }
+
+func hasCControlHeader(s string) bool {
+	s = strings.TrimSpace(s)
+	if rest, ok := strings.CutPrefix(s, "else"); ok && (rest == "" || !isCIdentByte(rest[0])) {
+		s = strings.TrimSpace(rest)
+	}
+	for _, kw := range []string{"for", "while", "if", "switch"} {
+		if rest, ok := strings.CutPrefix(s, kw); ok && (rest == "" || !isCIdentByte(rest[0])) {
+			return true
+		}
 	}
 	return false
 }
 
-var (
-	reCLocalDeclPrefix = regexp.MustCompile(`^\s*(?:for\s*\(\s*)?(?:(?:const|static|volatile|unsigned|signed|register|auto|struct|enum|union|short|long)\s+)*([A-Za-z_][A-Za-z0-9_]*)[\s*]+([A-Za-z_][A-Za-z0-9_]*\s*(?:=|;|\[|,).*)`)
-	cNonTypeKeywords   = makeKeywordSet("return goto case else do sizeof typedef")
-)
-
-func extractCDeclTokenIdent(raw string) string {
-	s := raw
-	if eq := strings.IndexByte(s, '='); eq >= 0 {
-		s = s[:eq]
+// isCInitializerPrefix reports whether pre (the text preceding '{') begins a
+// C initializer list or compound literal rather than a control-flow block.
+func isCInitializerPrefix(pre string) bool {
+	trimmed := strings.TrimSpace(pre)
+	eqIdx := lastSingleAssignIndex(trimmed)
+	if eqIdx <= 0 || hasCControlHeader(trimmed) {
+		return false
 	}
-	if br := strings.IndexByte(s, '['); br >= 0 {
-		s = s[:br]
+	if lhs := strings.TrimSpace(trimmed[:eqIdx]); lhs == "" || hasCControlHeader(lhs) {
+		return false
 	}
-	s = strings.TrimSpace(strings.TrimLeft(strings.TrimSpace(s), "*"))
-	if isIdentifier(s) {
-		return s
-	}
-	return ""
+	after := strings.TrimSpace(trimmed[eqIdx+1:])
+	return after == "" || (after[0] == '(' && matchBalancedParen(after, 0) == len(after)-1)
 }
 
-func collectLexicalCLocals(cleanLines []string, startIdx, endIdx int) map[string]bool {
-	locals := make(map[string]bool)
-	sig := cleanLines[startIdx]
-	if open := strings.IndexByte(sig, '('); open >= 0 {
-		depth, closeIdx := 0, -1
-		for j := open; j < len(sig); j++ {
-			switch sig[j] {
-			case '(':
-				depth++
-			case ')':
-				depth--
-				if depth == 0 {
-					closeIdx = j
-				}
-			}
-			if closeIdx >= 0 {
-				break
-			}
-		}
-		if closeIdx > open+1 {
-			for _, p := range splitTopLevelCommas(sig[open+1 : closeIdx]) {
-				p = strings.TrimSpace(p)
-				if p == "" || p == "void" || p == "..." {
-					continue
-				}
-				if fp := strings.Index(p, "(*"); fp >= 0 {
-					if end := strings.IndexByte(p[fp+2:], ')'); end >= 0 {
-						name := strings.TrimSpace(strings.TrimLeft(p[fp+2:fp+2+end], "* "))
-						if isIdentifier(name) {
-							locals[name] = true
-						}
-					}
-					continue
-				}
-				if br := strings.IndexByte(p, '['); br >= 0 {
-					p = p[:br]
-				}
-				fields := strings.Fields(strings.ReplaceAll(p, "*", " "))
-				if len(fields) >= 2 && isIdentifier(fields[len(fields)-1]) {
-					locals[fields[len(fields)-1]] = true
-				}
-			}
-		}
+// sourceUIDHasReceiver reports whether sourceUID identifies a method on
+// qualifier (format "<path>:method:<Receiver>.<name>" with optional "#N").
+func sourceUIDHasReceiver(sourceUID, qualifier string) bool {
+	idx := strings.LastIndex(sourceUID, ":method:")
+	if qualifier == "" || idx < 0 {
+		return false
 	}
-	for i := startIdx + 1; i < endIdx; i++ {
-		m := reCLocalDeclPrefix.FindStringSubmatch(cleanLines[i])
-		if m == nil {
-			continue
-		}
-		if _, skip := cNonTypeKeywords[m[1]]; skip {
-			continue
-		}
-		tail := m[2]
-		if semi := strings.IndexByte(tail, ';'); semi >= 0 {
-			tail = tail[:semi]
-		}
-		for _, item := range splitTopLevelCommas(tail) {
-			if name := extractCDeclTokenIdent(item); name != "" {
-				locals[name] = true
-			}
-		}
+	rest := sourceUID[idx+len(":method:"):]
+	if hash := strings.IndexByte(rest, '#'); hash >= 0 {
+		rest = rest[:hash]
 	}
-	return locals
-}
-
-// splitTopLevelCommas splits s on commas outside (), [], and {} groups.
-func splitTopLevelCommas(s string) []string {
-	var out []string
-	depth, start := 0, 0
-	for i := 0; i < len(s); i++ {
-		switch s[i] {
-		case '(', '[', '{':
-			depth++
-		case ')', ']', '}':
-			depth--
-		case ',':
-			if depth == 0 {
-				out = append(out, s[start:i])
-				start = i + 1
-			}
-		}
-	}
-	return append(out, s[start:])
-}
-
-// appendCFnPtrRefs emits lexical REFERENCES for bare C function names used
-// as call arguments or struct-initializer values inside one function body.
-func appendCFnPtrRefs(out *extractedFile, cleanLines []string, node extractedNode) {
-	startIdx, endIdx := max(0, node.StartLine-1), min(len(cleanLines), node.EndLine)
-	if startIdx >= endIdx {
-		return
-	}
-	locals := collectLexicalCLocals(cleanLines, startIdx, endIdx)
-	emit := func(raw string, line int) {
-		if name := cFnPtrValueName(raw); name != "" && !locals[name] {
-			out.RawRefs = append(out.RawRefs, extractedRawRef{
-				SourceUID: node.UID, SourcePath: out.Path,
-				EdgeKind: EdgeKindReferences, TargetName: name, Line: line,
-			})
-		}
-	}
-	inInit := false
-	for i := startIdx; i < endIdx; i++ {
-		line := cleanLines[i]
-		for _, idx := range reCallSite.FindAllStringSubmatchIndex(line, -1) {
-			if isCallKeyword("c", line[idx[4]:idx[5]]) {
-				continue
-			}
-			args, depth, found := "", 0, false
-			for j := idx[1] - 1; j < len(line) && !found; j++ {
-				switch line[j] {
-				case '(':
-					depth++
-				case ')':
-					depth--
-					if depth == 0 {
-						args, found = line[idx[1]:j], true
-					}
-				}
-			}
-			for _, arg := range splitTopLevelCommas(args) {
-				emit(arg, i+1)
-			}
-		}
-		initText := ""
-		if inInit {
-			initText = line
-		} else if brace := strings.Index(line, "{"); brace >= 0 && hasSingleAssign(line[:brace]) {
-			inInit, initText = true, line[brace+1:]
-		}
-		if inInit {
-			if end := strings.Index(initText, "}"); end >= 0 {
-				initText, inInit = initText[:end], false
-			}
-			for _, item := range splitTopLevelCommas(initText) {
-				emit(item, i+1)
-			}
-		}
-	}
+	dot := strings.LastIndexByte(rest, '.')
+	return dot > 0 && rest[:dot] == qualifier
 }
 
 // filterCandidatesForEdgeKind keeps candidates that can be the target of
@@ -446,6 +364,20 @@ func filterCandidatesForEdgeKind(cands []candidateNode, edgeKind, srcLang string
 				continue
 			}
 			if isPythonPropertyGetter(c) {
+				continue
+			}
+			out = append(out, c)
+		}
+		return out
+	case EdgeKindReferences:
+		if srcLang != "c" {
+			return cands
+		}
+		out := make([]candidateNode, 0, len(cands))
+		for _, c := range cands {
+			// C has no classes or methods, so a C bare-identifier REFERENCES
+			// ref never targets a C++ class method.
+			if c.Kind == "method" {
 				continue
 			}
 			out = append(out, c)

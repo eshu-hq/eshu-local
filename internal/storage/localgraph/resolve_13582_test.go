@@ -21,24 +21,28 @@ func TestExtract13582PythonChainedReceiverQualifier(t *testing.T) {
         d = path.is_file()
         return a
 `))
-	var star, total int
+	var star, pathQual, total int
 	for _, r := range ef.RawRefs {
 		if r.EdgeKind != EdgeKindCalls || r.TargetName != "is_file" {
 			continue
 		}
 		total++
-		if r.Qualifier == "*" {
+		switch r.Qualifier {
+		case "*":
 			star++
-		}
-		if r.Qualifier == "" {
+		case "path":
+			pathQual++
+		case "":
 			t.Errorf("chained is_file ref emitted empty qualifier: %+v (all=%+v)", r, ef.RawRefs)
+		default:
+			t.Errorf("unexpected is_file qualifier %q: %+v", r.Qualifier, r)
 		}
 	}
 	if total != 4 {
 		t.Fatalf("is_file raw refs = %d, want 4 in %+v", total, ef.RawRefs)
 	}
-	if star == 0 {
-		t.Errorf("expected at least one \"*\" unknown-receiver is_file ref in %+v", ef.RawRefs)
+	if star != 3 || pathQual != 1 {
+		t.Errorf("is_file qualifiers: star=%d path=%d, want star=3 path=1 in %+v", star, pathQual, ef.RawRefs)
 	}
 }
 

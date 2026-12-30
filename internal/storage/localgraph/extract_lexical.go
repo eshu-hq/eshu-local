@@ -444,3 +444,37 @@ func isLexicalTestFile(relPath, lang string) bool {
 			strings.HasSuffix(strings.TrimSuffix(base, path.Ext(base)), "test")
 	}
 }
+
+func matchBalancedParen(s string, open int) int {
+	for i, depth := open, 0; i < len(s); i++ {
+		switch s[i] {
+		case '(':
+			depth++
+		case ')':
+			if depth--; depth == 0 {
+				return i
+			}
+		}
+	}
+	return -1
+}
+
+// splitTopLevelCommas splits s on commas outside (), [], and {} groups.
+func splitTopLevelCommas(s string) []string {
+	var out []string
+	depth, start := 0, 0
+	for i := 0; i < len(s); i++ {
+		switch s[i] {
+		case '(', '[', '{':
+			depth++
+		case ')', ']', '}':
+			depth--
+		case ',':
+			if depth == 0 {
+				out = append(out, s[start:i])
+				start = i + 1
+			}
+		}
+	}
+	return append(out, s[start:])
+}

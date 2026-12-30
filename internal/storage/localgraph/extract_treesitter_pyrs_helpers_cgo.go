@@ -404,8 +404,10 @@ func (e *tsExtractor) collectRubyExceptionVar(n *tree_sitter.Node, locals map[st
 	}
 }
 
-// extractCFnPtrRefs emits REFERENCES for bare C identifiers used as values,
-// skipping names shadowed by enclosing parameters or local variables.
+// extractCFnPtrRefs emits REFERENCES for bare C identifiers directly inside
+// an argument_list or initializer_list, skipping names shadowed by enclosing
+// parameters or local variables. Nested lists are not recursed here because
+// walkCCPPNode visits each one once in O(n) time.
 func (e *tsExtractor) extractCFnPtrRefs(n *tree_sitter.Node, callerUID string, locals map[string]bool) {
 	if n == nil || e.out.Language != "c" {
 		return
@@ -413,14 +415,23 @@ func (e *tsExtractor) extractCFnPtrRefs(n *tree_sitter.Node, callerUID string, l
 	if callerUID == "" {
 		callerUID = fileModuleUID(e.out.Path)
 	}
+	for i := uint(0); i < n.ChildCount(); i++ {
+		e.extractCFnPtrValue(n.Child(i), callerUID, locals)
+	}
+}
+
+func (e *tsExtractor) extractCFnPtrValue(n *tree_sitter.Node, callerUID string, locals map[string]bool) {
+	if n == nil {
+		return
+	}
 	switch n.Kind() {
 	case "identifier":
 		if name := e.text(n); !locals[name] && isCFnPtrRefName(name) {
 			e.addReference(callerUID, "", name, tsStartLine(n))
 		}
-	case "argument_list", "initializer_list", "initializer_pair", "pointer_expression", "parenthesized_expression":
+	case "initializer_pair", "pointer_expression", "parenthesized_expression":
 		for i := uint(0); i < n.ChildCount(); i++ {
-			e.extractCFnPtrRefs(n.Child(i), callerUID, locals)
+			e.extractCFnPtrValue(n.Child(i), callerUID, locals)
 		}
 	}
 }
@@ -432,7 +443,7 @@ func (e *tsExtractor) extractCDeclaratorIdent(n *tree_sitter.Node) string {
 			return e.text(n)
 		case "init_declarator", "pointer_declarator", "array_declarator", "function_declarator":
 			n = n.ChildByFieldName("declarator")
-		case "parenthesized_declarator":
+		case "parenthesized_declarator", "attributed_declarator":
 			if child := n.ChildByFieldName("declarator"); child != nil {
 				n = child
 			} else {
@@ -461,7 +472,7 @@ func (e *tsExtractor) collectCParams(decl *tree_sitter.Node) map[string]bool {
 		}
 		if child := cur.ChildByFieldName("declarator"); child != nil {
 			cur = child
-		} else if cur.Kind() == "parenthesized_declarator" {
+		} else if cur.Kind() == "parenthesized_declarator" || cur.Kind() == "attributed_declarator" {
 			cur = cur.NamedChild(0)
 		} else {
 			break

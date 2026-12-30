@@ -236,7 +236,8 @@ func resolveQualifiedMember(
 	if isStdlibQualifier(meta.Language, qualifier) {
 		return candidateNode{}, "", false
 	}
-	if isSelfReceiverQualifier(qualifier) {
+	isSelf := isSelfReceiverQualifier(qualifier) || sourceUIDHasReceiver(sourceUID, qualifier)
+	if isSelf {
 		return resolveMethodOnUnknownReceiver(meta, "", true, cands)
 	}
 	return resolveMethodOnUnknownReceiver(meta, sourceUID, false, cands)
