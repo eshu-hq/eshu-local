@@ -150,7 +150,7 @@ func resolveSingleRef(
 			}
 			target, method, ok = resolveByImportBinding(meta, cands, impPaths, true, rctx, recvFilter)
 		} else {
-			target, method, ok = resolveQualifiedMember(meta, ref.SourceUID, ref.Qualifier, cands)
+			target, method, ok = resolveQualifiedMember(meta, ref.SourceUID, ref.Qualifier, cands, rctx)
 		}
 	default:
 		target, method, ok = resolveUnqualified(meta, ref, cands, fileImports, rctx)
@@ -227,6 +227,7 @@ func resolveQualifiedMember(
 	sourceUID string,
 	qualifier string,
 	cands []candidateNode,
+	rctx resolveContext,
 ) (candidateNode, string, bool) {
 	var recvMatches []candidateNode
 	for _, c := range cands {
@@ -240,7 +241,8 @@ func resolveQualifiedMember(
 	if isStdlibQualifier(meta.Language, qualifier) {
 		return candidateNode{}, "", false
 	}
-	isSelf := isSelfReceiverQualifier(qualifier) || sourceUIDHasReceiver(sourceUID, qualifier)
+	isSelf := isSelfReceiverQualifier(qualifier) ||
+		sourceUIDHasReceiver(meta, sourceUID, qualifier, rctx.candidatesByName[qualifier])
 	if isSelf {
 		return resolveMethodOnUnknownReceiver(meta, "", true, cands)
 	}

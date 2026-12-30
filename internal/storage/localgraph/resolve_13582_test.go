@@ -397,3 +397,73 @@ int passes_real_fn(void) {
 		}
 	}
 }
+
+// TestResolve13582PythonClosureAndRustInlineModCollision locks advisory P2
+// fixes 1 and 2: Python method-nested closure self calls (positive + top-level
+// def negative) and lexical Rust inline-mod vs crate::/super:: collision.
+func TestResolve13582PythonClosureAndRustInlineModCollision(t *testing.T) {
+	ctx := context.Background()
+	pyStore := testOpenAndIndex(t, map[string]string{
+		"app/base.py": "class Base:\n    def get(self, k):\n        return k\n",
+		"app/sub.py": `from app.base import Base
+
+class Sub(Base):
+    def f(self):
+        def inner():
+            return self.get("k")
+        return inner()
+`,
+		"app/fn_sub.py": `def Sub():
+    def inner():
+        return Sub.get("k")
+    return inner()
+`,
+	})
+	if !testHasEdgeTarget(testQueryEdgesFromPath(t, ctx, pyStore, "app/sub.py", EdgeKindCalls), "app/base.py:method:Base.get") {
+		t.Errorf("Python method-nested closure self.get failed to resolve to Base.get")
+	}
+	if edges := testQueryEdgesFromPath(t, ctx, pyStore, "app/fn_sub.py", EdgeKindCalls); testHasEdgeTarget(edges, "app/base.py:method:Base.get") {
+		t.Errorf("module-level def Sub nested call falsely resolved to Base.get: %+v", edges)
+	}
+
+	rsSub := `mod util {
+    pub fn helper() -> i32 { 1 }
+}
+
+pub fn call_local() -> i32 { util::helper() }
+pub fn call_self() -> i32 { self::util::helper() }
+pub fn call_crate() -> i32 { crate::util::helper() }
+pub fn call_super() -> i32 { super::util::helper() }
+`
+	efRs := extractLexicalFile(extractedFile{
+		Path: "src/feature/sub.rs", Language: "rust", Extractor: ExtractorLexical, ModulePath: "src/feature",
+	}, []byte(rsSub))
+	wantQual := map[string]string{
+		"src/feature/sub.rs:function:call_local": "util::",
+		"src/feature/sub.rs:function:call_self":  "util::",
+		"src/feature/sub.rs:function:call_crate": "util",
+		"src/feature/sub.rs:function:call_super": "util",
+	}
+	for _, r := range efRs.RawRefs {
+		if want, ok := wantQual[r.SourceUID]; ok && r.TargetName == "helper" && r.Qualifier != want {
+			t.Errorf("lexical Rust %s qualifier = %q, want %q", r.SourceUID, r.Qualifier, want)
+		}
+	}
+	rsStore := testOpenAndIndex(t, map[string]string{
+		"src/util.rs":        "pub fn helper() -> i32 { 10 }\n",
+		"src/feature/sub.rs": rsSub,
+	})
+	rsEdges := testQueryEdgesFromPath(t, ctx, rsStore, "src/feature/sub.rs", EdgeKindCalls)
+	checkEdge := func(src, dst, method string) {
+		for _, e := range rsEdges {
+			if e.SourceUID == src && e.TargetUID == dst && e.ResolutionMethod == method {
+				return
+			}
+		}
+		t.Errorf("missing edge %s -> %s (%s) in %+v", src, dst, method, rsEdges)
+	}
+	checkEdge("src/feature/sub.rs:function:call_local", "src/feature/sub.rs:function:helper", ResolutionSameFile)
+	checkEdge("src/feature/sub.rs:function:call_self", "src/feature/sub.rs:function:helper", ResolutionSameFile)
+	checkEdge("src/feature/sub.rs:function:call_crate", "src/util.rs:function:helper", ResolutionImportBinding)
+	checkEdge("src/feature/sub.rs:function:call_super", "src/util.rs:function:helper", ResolutionImportBinding)
+}

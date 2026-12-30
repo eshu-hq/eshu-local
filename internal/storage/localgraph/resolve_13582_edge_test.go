@@ -152,16 +152,17 @@ pub fn same_inline_call() -> i32 {
 // stdlib-named methods (Python subclass self.get and Rust trait default
 // self.is_empty).
 func TestResolve13582InheritedSelfStdlibMethod(t *testing.T) {
-	if !sourceUIDHasReceiver("app/sub.py:method:Sub.f", "Sub") {
+	pyMeta := fileResolveMeta{Path: "app/sub.py", Language: "python"}
+	if !sourceUIDHasReceiver(pyMeta, "app/sub.py:method:Sub.f", "Sub", nil) {
 		t.Errorf("sourceUIDHasReceiver failed on normal method UID")
 	}
-	if !sourceUIDHasReceiver("app/sub.py:method:Sub.f#2", "Sub") {
+	if !sourceUIDHasReceiver(pyMeta, "app/sub.py:method:Sub.f#2", "Sub", nil) {
 		t.Errorf("sourceUIDHasReceiver failed on #N-suffixed method UID")
 	}
-	if sourceUIDHasReceiver("app/sub.py:method:Sub.f", "Base") {
+	if sourceUIDHasReceiver(pyMeta, "app/sub.py:method:Sub.f", "Base", nil) {
 		t.Errorf("sourceUIDHasReceiver matched wrong receiver")
 	}
-	if sourceUIDHasReceiver("app/sub.py:function:Sub", "Sub") {
+	if sourceUIDHasReceiver(pyMeta, "app/sub.py:function:Sub", "Sub", nil) {
 		t.Errorf("sourceUIDHasReceiver matched non-method UID")
 	}
 
@@ -425,39 +426,66 @@ func TestResolve13582LexicalCMultiLineForAndSingleStmtInit(t *testing.T) {
 	}
 
 	cSrc := `struct S { int fn; };
+int a(int x) { return x; }
+int b(int x) { return x; }
 int calc(int x) { return x + 1; }
-int other(int x) { return x; }
-
+int other(int x, ...) { return x; }
+int run_cb(int (*fn)(int)) { return fn(1); }
 int multiline_for(void) {
     for (int calc = 0;
          calc < 1;
-         calc++) {
-        other(calc);
-    }
+         calc++) { other(calc); }
     return 0;
 }
-
 int single_stmt_for_init(void) {
     struct S s;
     for (int calc = 0; calc < 1; calc++)
         s = (struct S){ .fn = calc };
     return s.fn;
 }
+int multiline_open_for(void) {
+    for (
+        int calc = 0;
+        calc < 1;
+        calc++) {
+        other(calc);
+    }
+    return run_cb(calc);
+}
+int nested_unbraced_for(void) {
+    for (int a = 0; a < 1; a++)
+        for (int b = 0; b < 1; b++)
+            other(a, b);
+    return 0;
+}
 `
 	efLex := extractLexicalFile(extractedFile{
 		Path: "c_pkg/for_edge.c", Language: "c", Extractor: ExtractorLexical, ModulePath: "c_pkg",
 	}, []byte(cSrc))
+	var sawPostCalc, resolvedPostCalc bool
 	for _, r := range efLex.RawRefs {
-		if r.EdgeKind == EdgeKindReferences && r.TargetName == "calc" {
-			t.Errorf("lexical for-loop local leaked REFERENCES to calc: %+v", r)
+		if r.EdgeKind != EdgeKindReferences {
+			continue
+		}
+		if r.SourceUID == "c_pkg/for_edge.c:function:multiline_open_for" && r.TargetName == "calc" && r.Line >= 25 {
+			sawPostCalc = true
+		} else if r.TargetName == "calc" || r.TargetName == "a" || r.TargetName == "b" {
+			t.Errorf("lexical for-loop local leaked REFERENCES: %+v", r)
 		}
 	}
-
-	ctx := context.Background()
+	if !sawPostCalc {
+		t.Errorf("multiline_open_for suppressed post-loop REFERENCES to calc in %+v", efLex.RawRefs)
+	}
 	store := testOpenAndIndex(t, map[string]string{"c_pkg/for_edge.c": cSrc})
-	for _, e := range testQueryEdgesFromPath(t, ctx, store, "c_pkg/for_edge.c", EdgeKindReferences) {
-		if e.TargetUID == "c_pkg/for_edge.c:function:calc" {
-			t.Errorf("resolved for-loop local leaked REFERENCES to calc: %+v", e)
+	refs := testQueryEdgesFromPath(t, context.Background(), store, "c_pkg/for_edge.c", EdgeKindReferences)
+	for _, e := range refs {
+		if e.SourceUID == "c_pkg/for_edge.c:function:multiline_open_for" && e.TargetUID == "c_pkg/for_edge.c:function:calc" && e.Line >= 25 {
+			resolvedPostCalc = true
+		} else if e.TargetUID == "c_pkg/for_edge.c:function:calc" || e.TargetUID == "c_pkg/for_edge.c:function:a" || e.TargetUID == "c_pkg/for_edge.c:function:b" {
+			t.Errorf("resolved for-loop local leaked REFERENCES: %+v", e)
 		}
+	}
+	if !resolvedPostCalc {
+		t.Errorf("missing resolved post-loop REFERENCES to calc; got %+v", refs)
 	}
 }

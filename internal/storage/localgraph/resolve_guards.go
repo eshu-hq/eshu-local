@@ -328,19 +328,60 @@ func isCInitializerPrefix(pre string) bool {
 	return after == "" || (after[0] == '(' && matchBalancedParen(after, 0) == len(after)-1)
 }
 
-// sourceUIDHasReceiver reports whether sourceUID identifies a method on
-// qualifier (format "<path>:method:<Receiver>.<name>" with optional "#N").
-func sourceUIDHasReceiver(sourceUID, qualifier string) bool {
-	idx := strings.LastIndex(sourceUID, ":method:")
-	if qualifier == "" || idx < 0 {
+// isRustInlineModPrefix reports whether pre (the text immediately before a
+// Rust inline-module qualifier) permits a local inline-module call (bare
+// `util::f()` or `self::util::f()`), rejecting external scoped paths such as
+// `crate::util::f()`, `super::util::f()`, or `crate::sub::util::f()`.
+func isRustInlineModPrefix(pre string) bool {
+	pre = strings.TrimRight(pre, " \t")
+	if !strings.HasSuffix(pre, "::") {
+		return true
+	}
+	seg := strings.TrimRight(pre[:len(pre)-2], " \t")
+	if !strings.HasSuffix(seg, "self") {
 		return false
 	}
-	rest := sourceUID[idx+len(":method:"):]
+	return len(seg) == 4 || (!isCIdentByte(seg[len(seg)-5]) && seg[len(seg)-5] != ':')
+}
+
+// sourceUIDHasReceiver reports whether sourceUID identifies a method on
+// qualifier (format "<path>:method:<Receiver>.<name>" with optional "#N") or a
+// Python method-nested closure ("<path>:function:<Class>.<method>.<inner>").
+func sourceUIDHasReceiver(meta fileResolveMeta, sourceUID, qualifier string, qualCands []candidateNode) bool {
+	if qualifier == "" {
+		return false
+	}
+	if idx := strings.LastIndex(sourceUID, ":method:"); idx >= 0 {
+		rest := sourceUID[idx+len(":method:"):]
+		if hash := strings.IndexByte(rest, '#'); hash >= 0 {
+			rest = rest[:hash]
+		}
+		dot := strings.LastIndexByte(rest, '.')
+		if dot > 0 && rest[:dot] == qualifier {
+			return true
+		}
+	}
+	if meta.Language != "python" {
+		return false
+	}
+	idx := strings.LastIndex(sourceUID, ":function:")
+	if idx < 0 {
+		return false
+	}
+	rest := sourceUID[idx+len(":function:"):]
 	if hash := strings.IndexByte(rest, '#'); hash >= 0 {
 		rest = rest[:hash]
 	}
-	dot := strings.LastIndexByte(rest, '.')
-	return dot > 0 && rest[:dot] == qualifier
+	prefix := qualifier + "."
+	if !strings.HasPrefix(rest, prefix) || strings.IndexByte(rest[len(prefix):], '.') < 0 {
+		return false
+	}
+	for _, c := range qualCands {
+		if c.Path == meta.Path && c.Kind == "class" {
+			return true
+		}
+	}
+	return false
 }
 
 // filterCandidatesForEdgeKind keeps candidates that can be the target of

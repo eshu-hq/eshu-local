@@ -263,7 +263,7 @@ func scanBodyCalls(out *extractedFile, cleanLines []string, node extractedNode, 
 			qualifier, target := "", line[idx[4]:idx[5]]
 			if idx[2] >= 0 {
 				qualifier = line[idx[2]:idx[3]]
-				if rustInlineMods[qualifier] && strings.Contains(line[idx[3]:idx[4]], "::") {
+				if rustInlineMods[qualifier] && strings.Contains(line[idx[3]:idx[4]], "::") && isRustInlineModPrefix(line[:idx[2]]) {
 					qualifier += "::"
 				}
 			} else if pre := strings.TrimRight(line[:idx[4]], " \t"); (strings.HasSuffix(pre, ".") && !strings.HasSuffix(pre, "..")) || strings.HasSuffix(pre, "->") {

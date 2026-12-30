@@ -257,7 +257,7 @@ func extractGeneralBraceLang(
 }
 
 var (
-	reCForHeader = regexp.MustCompile(`^\s*for\s*\(`)
+	reCForOpen   = regexp.MustCompile(`(?:^|[^A-Za-z0-9_])for\s*\($`)
 	reCLocalDecl = regexp.MustCompile(
 		`^\s*(?:(?:const|static|volatile|unsigned|signed|register|auto|extern|inline|restrict|_Atomic|struct|enum|union|short|long)\s+)*` +
 			`([A-Za-z_][A-Za-z0-9_]*)(?:[\s*]+(?:(?:const|volatile|restrict|_Atomic)\b[\s*]*)*)` +
@@ -315,28 +315,6 @@ func extractCLocalDeclNames(stmt string) []string {
 	return names
 }
 
-func extractCForInitLocals(header string) []string {
-	loc := reCForHeader.FindStringIndex(header)
-	if loc == nil {
-		return nil
-	}
-	for i, depth := loc[1], 1; i < len(header); i++ {
-		switch header[i] {
-		case '(':
-			depth++
-		case ')':
-			if depth--; depth == 0 {
-				return nil
-			}
-		case ';':
-			if depth == 1 {
-				return extractCLocalDeclNames(header[loc[1]:i])
-			}
-		}
-	}
-	return nil
-}
-
 func appendCFnPtrRefs(out *extractedFile, cleanLines []string, node extractedNode) {
 	startIdx, endIdx := max(0, node.StartLine-1), min(len(cleanLines), node.EndLine)
 	if startIdx >= endIdx {
@@ -377,16 +355,18 @@ func appendCFnPtrRefs(out *extractedFile, cleanLines []string, node extractedNod
 		}
 	}
 	initDepth, initParen, codeParen := 0, 0, 0
+	inForHeader, forSemiSeen := false, false
 	var pendingFor map[string]bool
-	processStmt := func(seg string, line int, keepFor bool) {
-		if fl := extractCForInitLocals(seg); len(fl) > 0 {
-			m := addNames(make(map[string]bool, len(fl)), fl)
-			if keepFor {
-				pendingFor = m
-			}
-			scanCalls(seg, line, m)
+	addPendingFor := func(names []string) {
+		if len(names) == 0 {
 			return
 		}
+		if pendingFor == nil {
+			pendingFor = make(map[string]bool, len(names))
+		}
+		addNames(pendingFor, names)
+	}
+	processStmt := func(seg string, line int, keepFor bool) {
 		if !keepFor && pendingFor != nil {
 			scanCalls(seg, line, pendingFor)
 			pendingFor = nil
@@ -431,19 +411,41 @@ func appendCFnPtrRefs(out *extractedFile, cleanLines []string, node extractedNod
 				continue
 			}
 			switch ch {
-			case '(', '[':
+			case '(':
+				if codeParen == 0 && reCForOpen.MatchString(line[stmtStart:j+1]) {
+					scanCalls(line[stmtStart:j], lineNum, pendingFor)
+					inForHeader, forSemiSeen, stmtStart = true, false, j+1
+				}
+				codeParen++
+			case '[':
 				codeParen++
 			case ')', ']':
 				codeParen = max(0, codeParen-1)
+				if ch == ')' && inForHeader && codeParen == 0 {
+					scanCalls(line[stmtStart:j], lineNum, pendingFor)
+					inForHeader, forSemiSeen, stmtStart = false, false, j+1
+				}
 			case ';':
-				if codeParen == 0 {
+				if inForHeader && codeParen == 1 {
+					seg := line[stmtStart:j]
+					if !forSemiSeen {
+						addPendingFor(extractCLocalDeclNames(seg))
+						forSemiSeen = true
+					}
+					scanCalls(seg, lineNum, pendingFor)
+					stmtStart = j + 1
+				} else if codeParen == 0 {
 					processStmt(line[stmtStart:j], lineNum, false)
 					stmtStart = j + 1
 				}
 			case '{':
 				pre := line[stmtStart:j]
 				if isCInitializerPrefix(pre) {
-					addNames(scopes[len(scopes)-1], extractCLocalDeclNames(pre))
+					if inForHeader {
+						addPendingFor(extractCLocalDeclNames(pre))
+					} else {
+						addNames(scopes[len(scopes)-1], extractCLocalDeclNames(pre))
+					}
 					scanCalls(pre, lineNum, pendingFor)
 					initDepth, initParen, tokStart = 1, 0, j+1
 				} else {
@@ -452,7 +454,6 @@ func appendCFnPtrRefs(out *extractedFile, cleanLines []string, node extractedNod
 						next = make(map[string]bool)
 					}
 					pendingFor = nil
-					addNames(next, extractCForInitLocals(pre))
 					scanCalls(pre, lineNum, next)
 					scopes, stmtStart = append(scopes, next), j+1
 				}
@@ -470,7 +471,14 @@ func appendCFnPtrRefs(out *extractedFile, cleanLines []string, node extractedNod
 			emit(line[tokStart:], lineNum, pendingFor)
 			scanCalls(line[tokStart:], lineNum, pendingFor)
 		} else if tail := strings.TrimSpace(line[stmtStart:]); tail != "" {
-			processStmt(tail, lineNum, true)
+			if codeParen > 0 {
+				if inForHeader && codeParen == 1 && !forSemiSeen {
+					addPendingFor(extractCLocalDeclNames(tail))
+				}
+				scanCalls(tail, lineNum, pendingFor)
+			} else {
+				processStmt(tail, lineNum, true)
+			}
 		}
 	}
 }
