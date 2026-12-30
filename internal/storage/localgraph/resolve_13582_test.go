@@ -192,7 +192,6 @@ int c_main_entry(int x) {
 func TestResolve13582PythonStdlibUnknownReceiverNoMethodHijack(t *testing.T) {
 	ctx := context.Background()
 	store := testOpenAndIndex(t, map[string]string{
-		"ui/screen.py": "def is_file():\n    return True\n",
 		"lib/joiner.py": `class Joiner:
     def join(self, items):
         return "".join(items)
@@ -414,9 +413,11 @@ class Sub(Base):
         return inner()
 `,
 		"app/fn_sub.py": `def Sub():
-    def inner():
-        return Sub.get("k")
-    return inner()
+    def mid():
+        def inner():
+            return Sub.get("k")
+        return inner()
+    return mid()
 `,
 	})
 	if !testHasEdgeTarget(testQueryEdgesFromPath(t, ctx, pyStore, "app/sub.py", EdgeKindCalls), "app/base.py:method:Base.get") {

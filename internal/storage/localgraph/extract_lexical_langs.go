@@ -440,7 +440,7 @@ func appendCFnPtrRefs(out *extractedFile, cleanLines []string, node extractedNod
 				}
 			case '{':
 				pre := line[stmtStart:j]
-				if isCInitializerPrefix(pre) {
+				if isCInitializerPrefix(pre) || inForHeader {
 					if inForHeader {
 						addPendingFor(extractCLocalDeclNames(pre))
 					} else {

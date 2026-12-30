@@ -458,6 +458,10 @@ int nested_unbraced_for(void) {
             other(a, b);
     return 0;
 }
+int for_header_compound_lit(void) {
+    for (int calc = 0; calc < (struct S){ .fn = calc }.fn; calc++) { other(calc); }
+    return 0;
+}
 `
 	efLex := extractLexicalFile(extractedFile{
 		Path: "c_pkg/for_edge.c", Language: "c", Extractor: ExtractorLexical, ModulePath: "c_pkg",
