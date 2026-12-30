@@ -132,6 +132,10 @@ func resolveSingleRef(
 	switch {
 	case ref.Qualifier == "*":
 		target, method, ok = resolveMethodOnUnknownReceiver(meta, ref.SourceUID, false, cands)
+	case meta.Language == "rust" && strings.HasSuffix(ref.Qualifier, "::"):
+		if sameFile := filterByPath(filterOutMethods(cands), meta.Path); len(sameFile) == 1 {
+			target, method, ok = sameFile[0], ResolutionSameFile, true
+		}
 	case ref.Qualifier != "":
 		if alias, recv, hasDot := splitImportReceiverQualifier(ref); hasDot {
 			if impPaths, isImp := fileImports[alias]; isImp {
@@ -268,21 +272,12 @@ func resolveMethodOnUnknownReceiver(
 		// An attribute call on an unknown, non-import receiver in an
 		// explicit-receiver language is a method call, so it must never
 		// bind to a top-level free function by name alone (#13582).
-		// Imported module calls already resolved via import_binding.
-		// Rust keeps a unique same-file target for inline modules
-		// (`inline_mod::helper()`), where the qualifier is a module.
-		if meta.Extractor == ExtractorGoAST {
+		// Imported module calls already resolved via import_binding,
+		// and Rust inline-module `::` calls resolve via their "::" suffix.
+		if meta.Extractor == ExtractorGoAST || isExplicitReceiverLanguage(meta.Language) {
 			return candidateNode{}, "", false
 		}
-		if isExplicitReceiverLanguage(meta.Language) {
-			if meta.Language == "rust" {
-				if sameFile := filterByPath(cands, meta.Path); len(sameFile) == 1 {
-					target, method, ok = sameFile[0], ResolutionSameFile, true
-				}
-			}
-		} else {
-			target, method, ok = resolveTiered(meta, cands, false)
-		}
+		target, method, ok = resolveTiered(meta, cands, false)
 	} else {
 		target, method, ok = resolveTiered(meta, methods, false)
 	}

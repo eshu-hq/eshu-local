@@ -12,6 +12,7 @@ var (
 	// Rust patterns.
 	reRsUse           = regexp.MustCompile(`^\s*(?:pub\s+)?use\s+([^;]+);`)
 	reRsMod           = regexp.MustCompile(`^\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+([A-Za-z_][A-Za-z0-9_]*)\s*;`)
+	reRsInlineMod     = regexp.MustCompile(`^\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+([A-Za-z_][A-Za-z0-9_]*)\s*\{`)
 	reRsScopedModCall = regexp.MustCompile(`\b((?:crate|super)::(?:[a-z_][A-Za-z0-9_]*::)*([a-z_][A-Za-z0-9_]*))::[a-z_][A-Za-z0-9_]*\s*\(`)
 	reRsFn            = regexp.MustCompile(`^\s*(pub(?:\([^)]*\))?\s+)?(?:async\s+)?(?:unsafe\s+)?fn\s+([A-Za-z_][A-Za-z0-9_]*)`)
 	reRsType          = regexp.MustCompile(`^\s*(pub(?:\([^)]*\))?\s+)?(struct|enum|trait|type)\s+([A-Za-z_][A-Za-z0-9_]*)(?:<[^>]*>)?(?:\s*:\s*([^{;]+))?`)
@@ -35,8 +36,9 @@ func extractRust(
 	rawLines, cleanLines []string,
 	uids *uidAllocator,
 	isTest bool,
-) {
+) map[string]bool {
 	var impls []lexicalContainer
+	var inlineMods map[string]bool
 	for i, clean := range cleanLines {
 		lineNum := i + 1
 		impls = popEndedContainers(impls, lineNum)
@@ -63,6 +65,12 @@ func extractRust(
 				Line:       lineNum,
 			})
 			continue
+		}
+		if m := reRsInlineMod.FindStringSubmatch(clean); m != nil {
+			if inlineMods == nil {
+				inlineMods = make(map[string]bool)
+			}
+			inlineMods[m[1]] = true
 		}
 		for _, m := range reRsScopedModCall.FindAllStringSubmatch(clean, -1) {
 			out.RawRefs = append(out.RawRefs, extractedRawRef{
@@ -106,6 +114,9 @@ func extractRust(
 			uid := uids.next(out.Path, kind, "", name)
 			out.Nodes = append(out.Nodes, buildLexicalNode(out, uid, name, kind, "", m[1] != "", isTest, lineNum, endLine, rawLines, i))
 			emitInheritsList(out, uid, m[4], lineNum)
+			if m[2] == "trait" {
+				impls = append(impls, lexicalContainer{name: name, endLine: endLine})
+			}
 			continue
 		}
 		if m := reRsFn.FindStringSubmatch(clean); m != nil {
@@ -124,6 +135,7 @@ func extractRust(
 			out.Nodes = append(out.Nodes, node)
 		}
 	}
+	return inlineMods
 }
 
 func extractRuby(
@@ -264,8 +276,10 @@ func extractCDeclTokenIdent(raw string) string {
 		s = strings.TrimSpace(s[:eq])
 	}
 	if fp := strings.IndexByte(s, '('); fp >= 0 && strings.Contains(s[fp:], "*") {
-		if end := strings.IndexByte(s[fp+1:], ')'); end >= 0 {
-			s = s[fp+1 : fp+1+end]
+		if br := strings.IndexByte(s, '['); br < 0 || fp < br {
+			if end := strings.IndexByte(s[fp+1:], ')'); end >= 0 {
+				s = s[fp+1 : fp+1+end]
+			}
 		}
 	}
 	if br := strings.IndexByte(s, '['); br >= 0 {
@@ -362,7 +376,7 @@ func appendCFnPtrRefs(out *extractedFile, cleanLines []string, node extractedNod
 			}
 		}
 	}
-	initDepth, initParen := 0, 0
+	initDepth, initParen, codeParen := 0, 0, 0
 	var pendingFor map[string]bool
 	processStmt := func(seg string, line int, keepFor bool) {
 		if fl := extractCForInitLocals(seg); len(fl) > 0 {
@@ -390,7 +404,7 @@ func appendCFnPtrRefs(out *extractedFile, cleanLines []string, node extractedNod
 			}
 			line = line[open+1:]
 		}
-		stmtStart, tokStart, codeParen := 0, 0, 0
+		stmtStart, tokStart := 0, 0
 		for j := 0; j < len(line); j++ {
 			ch := line[j]
 			if initDepth > 0 {
@@ -403,8 +417,8 @@ func appendCFnPtrRefs(out *extractedFile, cleanLines []string, node extractedNod
 					if ch == ',' && initParen > 0 {
 						continue
 					}
-					emit(line[tokStart:j], lineNum, nil)
-					scanCalls(line[tokStart:j], lineNum, nil)
+					emit(line[tokStart:j], lineNum, pendingFor)
+					scanCalls(line[tokStart:j], lineNum, pendingFor)
 					tokStart = j + 1
 					if ch == '{' {
 						initDepth++
@@ -430,7 +444,7 @@ func appendCFnPtrRefs(out *extractedFile, cleanLines []string, node extractedNod
 				pre := line[stmtStart:j]
 				if isCInitializerPrefix(pre) {
 					addNames(scopes[len(scopes)-1], extractCLocalDeclNames(pre))
-					scanCalls(pre, lineNum, nil)
+					scanCalls(pre, lineNum, pendingFor)
 					initDepth, initParen, tokStart = 1, 0, j+1
 				} else {
 					next := pendingFor
@@ -453,8 +467,8 @@ func appendCFnPtrRefs(out *extractedFile, cleanLines []string, node extractedNod
 			}
 		}
 		if initDepth > 0 {
-			emit(line[tokStart:], lineNum, nil)
-			scanCalls(line[tokStart:], lineNum, nil)
+			emit(line[tokStart:], lineNum, pendingFor)
+			scanCalls(line[tokStart:], lineNum, pendingFor)
 		} else if tail := strings.TrimSpace(line[stmtStart:]); tail != "" {
 			processStmt(tail, lineNum, true)
 		}

@@ -407,11 +407,14 @@ func (e *tsExtractor) extractRustCall(n *tree_sitter.Node, implType, callerUID s
 		rawPath := strings.TrimPrefix(strings.TrimSpace(e.text(pathNode)), "::")
 		switch {
 		case isRustModulePath(rawPath):
-			state.pendingModCalls = append(state.pendingModCalls, rustPendingModCall{
-				rawPath: rawPath,
-				line:    line,
-			})
+			refIdx := len(e.out.RawRefs)
 			e.addCall(callerUID, implType, rawPath, target, line)
+			if len(e.out.RawRefs) == refIdx {
+				refIdx = -1
+			}
+			state.pendingModCalls = append(state.pendingModCalls, rustPendingModCall{
+				rawPath: rawPath, line: line, refIdx: refIdx,
+			})
 		case rawPath == "self":
 			e.addCall(callerUID, implType, "", target, line)
 		case rawPath == "super" || rawPath == "crate":
@@ -421,6 +424,18 @@ func (e *tsExtractor) extractRustCall(n *tree_sitter.Node, implType, callerUID s
 			e.addCall(callerUID, implType, qual, target, line)
 		}
 	}
+}
+
+func rustParentModulePath(full string) string {
+	idx := strings.LastIndex(full, "::")
+	if idx <= 0 {
+		return ""
+	}
+	parent := strings.TrimSuffix(strings.TrimSpace(full[:idx]), "::")
+	if isRustRootModKeyword(parent) {
+		return ""
+	}
+	return parent
 }
 
 func rustBaseTypeName(raw string) string {

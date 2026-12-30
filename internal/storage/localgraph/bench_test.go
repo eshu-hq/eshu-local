@@ -272,3 +272,118 @@ func TestGenerated500FileRepoSCIPIngestLatency(t *testing.T) {
 		incStats.DurationMS, incStats.AffectedFiles,
 	)
 }
+
+func generateSyntheticPyRustCRepo(tb testing.TB, perLang int) string {
+	tb.Helper()
+	root := tb.TempDir()
+	for _, sub := range []string{"py_pkg", "rs_pkg", "c_pkg"} {
+		if err := os.MkdirAll(filepath.Join(root, sub), 0o755); err != nil {
+			tb.Fatalf("mkdir %q: %v", sub, err)
+		}
+	}
+	for i := 0; i < perLang; i++ {
+		prev := (i + perLang - 1) % perLang
+		pySrc := fmt.Sprintf(`import os
+from py_pkg.mod_%02d import helper_%02d
+
+def custom_probe_%02d():
+    return %d
+
+class Worker_%02d:
+    def get(self, key):
+        return key
+
+    def run(self, obj, base, rel):
+        v = self.get(rel)
+        ok = (base / rel).is_file()
+        _ = obj.items()
+        _ = obj.custom_probe_%02d()
+        _ = os.path.join(base, rel)
+        return helper_%02d(v) if ok else custom_probe_%02d()
+
+def helper_%02d(x):
+    return x
+`, prev, prev, i, i, i, i, prev, i, i)
+		if err := os.WriteFile(filepath.Join(root, "py_pkg", fmt.Sprintf("mod_%02d.py", i)), []byte(pySrc), 0o644); err != nil {
+			tb.Fatalf("write py %d: %v", i, err)
+		}
+
+		rsSrc := fmt.Sprintf(`use crate::rs_pkg::mod_%02d::rs_helper_%02d;
+
+mod inline_mod {
+    pub fn inline_helper_%02d() -> i32 { %d }
+}
+
+pub trait Checker_%02d {
+    fn is_empty(&self) -> bool { true }
+}
+
+pub struct Holder_%02d { items: Vec<i32> }
+
+impl Checker_%02d for Holder_%02d {
+    pub fn check(&self, obj: Unknown) -> bool {
+        let a = self.items.is_empty();
+        let b = get_vec().is_empty();
+        let _ = obj.custom_free_%02d();
+        let _ = get_obj().custom_free_%02d();
+        let _ = inline_mod::inline_helper_%02d();
+        let _ = rs_helper_%02d();
+        a && b && self.is_empty()
+    }
+}
+
+pub fn custom_free_%02d() -> i32 { %d }
+pub fn rs_helper_%02d() -> i32 { inline_mod::inline_helper_%02d() }
+`, prev, prev, i, i, i, i, i, i, i, i, i, prev, i, i, i, i)
+		if err := os.WriteFile(filepath.Join(root, "rs_pkg", fmt.Sprintf("mod_%02d.rs", i)), []byte(rsSrc), 0o644); err != nil {
+			tb.Fatalf("write rs %d: %v", i, err)
+		}
+
+		cSrc := fmt.Sprintf(`struct Inner_%02d { int (*fn)(int); };
+struct Outer_%02d { struct Inner_%02d a; int (*b)(int); int c; };
+
+int cb_%02d(int x) { return x + %d; }
+int calc_%02d(int x) { return x + 2; }
+int run_cb_%02d(int (*fn)(int)) { return fn(1); }
+int consume_%02d(int x) { return x; }
+
+int dispatch_%02d(int n) {
+    int arr[sizeof(*p)];
+    int * const shadow_%02d = 0;
+    struct Outer_%02d s = { .a = { cb_%02d }, .b = calc_%02d, .c = run_cb_%02d(cb_%02d) };
+    for (int calc_%02d = 0;
+         calc_%02d < n;
+         calc_%02d++) {
+        for (int j = 0; j < 2; j++) {
+            consume_%02d(calc_%02d);
+        }
+    }
+    for (int cb_%02d = 0; cb_%02d < 1; cb_%02d++)
+        s = (struct Outer_%02d){ .c = cb_%02d };
+    return run_cb_%02d(cb_%02d) + consume_%02d(shadow_%02d) + arr[0] + s.c;
+}
+`, i, i, i, i, i, i, i, i, i, i, i, i, i, i, i, i, i, i, i, i, i, i, i, i, i, i, i, i, i)
+		if err := os.WriteFile(filepath.Join(root, "c_pkg", fmt.Sprintf("unit_%02d.c", i)), []byte(cSrc), 0o644); err != nil {
+			tb.Fatalf("write c %d: %v", i, err)
+		}
+	}
+	return root
+}
+
+func BenchmarkFullIndexPyRustC150(b *testing.B) {
+	ctx := context.Background()
+	repoDir := generateSyntheticPyRustCRepo(b, 50)
+
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		dbPath := filepath.Join(b.TempDir(), "bench_py_rs_c.sqlite")
+		store, err := Open(ctx, dbPath)
+		if err != nil {
+			b.Fatalf("Open: %v", err)
+		}
+		if _, err := store.IndexWorktree(ctx, IndexOptions{WorktreeRoot: repoDir}); err != nil {
+			b.Fatalf("IndexWorktree: %v", err)
+		}
+		_ = store.Close()
+	}
+}

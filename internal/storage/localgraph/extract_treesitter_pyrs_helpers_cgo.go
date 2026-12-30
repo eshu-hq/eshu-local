@@ -13,20 +13,18 @@ import (
 )
 
 type rustPendingImpl struct {
-	targetType string
-	traitName  string
-	line       int
+	targetType, traitName string
+	line                  int
 }
 
 type rustPendingModCall struct {
-	rawPath string
-	line    int
+	rawPath      string
+	line, refIdx int
 }
 
 type rustPendingParentImport struct {
-	modPath string
-	alias   string
-	line    int
+	modPath, alias string
+	line           int
 }
 
 type rustWalkState struct {
@@ -63,18 +61,6 @@ func isRustRootModKeyword(path string) bool {
 		}
 	}
 	return true
-}
-
-func rustParentModulePath(full string) string {
-	idx := strings.LastIndex(full, "::")
-	if idx <= 0 {
-		return ""
-	}
-	parent := strings.TrimSuffix(strings.TrimSpace(full[:idx]), "::")
-	if isRustRootModKeyword(parent) {
-		return ""
-	}
-	return parent
 }
 
 func isRustModulePath(rawPath string) bool {
@@ -142,7 +128,13 @@ func (e *tsExtractor) finalizeRustWalk(state *rustWalkState) {
 	for _, mc := range state.pendingModCalls {
 		checkPath := strings.TrimPrefix(mc.rawPath, "self::")
 		firstSeg, _, _ := strings.Cut(checkPath, "::")
-		if state.inlineMods[firstSeg] || state.importQuals[mc.rawPath] {
+		if state.inlineMods[firstSeg] {
+			if mc.refIdx >= 0 && mc.refIdx < len(e.out.RawRefs) {
+				e.out.RawRefs[mc.refIdx].Qualifier = mc.rawPath + "::"
+			}
+			continue
+		}
+		if state.importQuals[mc.rawPath] {
 			continue
 		}
 		e.rustAddImport(state, mc.rawPath, mc.rawPath, mc.line)

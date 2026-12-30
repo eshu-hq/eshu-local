@@ -33,13 +33,14 @@ func extractLexicalFile(base extractedFile, src []byte) extractedFile {
 	uids := newUIDAllocator()
 	isTest := isLexicalTestFile(base.Path, base.Language)
 
+	var rustInlineMods map[string]bool
 	switch base.Language {
 	case "typescript", "javascript":
 		extractJSTS(&base, rawLines, cleanLines, uids, isTest)
 	case "python":
 		extractPython(&base, rawLines, cleanLines, uids, isTest)
 	case "rust":
-		extractRust(&base, rawLines, cleanLines, uids, isTest)
+		rustInlineMods = extractRust(&base, rawLines, cleanLines, uids, isTest)
 	case "ruby":
 		extractRuby(&base, rawLines, cleanLines, uids, isTest)
 	default:
@@ -48,7 +49,7 @@ func extractLexicalFile(base extractedFile, src []byte) extractedFile {
 
 	for _, node := range base.Nodes {
 		if node.Kind == "function" || node.Kind == "method" {
-			scanBodyCalls(&base, cleanLines, node)
+			scanBodyCalls(&base, cleanLines, node, rustInlineMods)
 		}
 	}
 

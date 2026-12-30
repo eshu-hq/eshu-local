@@ -119,11 +119,32 @@ pub fn call_inline() -> i32 {
     inline_mod::helper()
 }
 `,
+		"src/same_file.rs": `mod inline_mod {
+    pub fn local_mod_helper() -> i32 { 7 }
+}
+
+pub fn same_free() -> i32 { 1 }
+
+pub fn same_obj_call(obj: UnknownType) -> i32 {
+    obj.same_free()
+}
+
+pub fn same_chained_call() -> i32 {
+    get_obj().same_free()
+}
+
+pub fn same_inline_call() -> i32 {
+    inline_mod::local_mod_helper()
+}
+`,
 	})
 	testAssertNoCallEdge(t, ctx, store, "probe_attr", "python", "custom_probe", "python")
 	testAssertHasCallEdge(t, ctx, store, "probe_free", "python", "custom_probe", "python")
 	testAssertNoCallEdge(t, ctx, store, "call_on_unknown", "rust", "custom_free", "rust")
 	testAssertHasCallEdge(t, ctx, store, "call_inline", "rust", "helper", "rust")
+	testAssertNoCallEdge(t, ctx, store, "same_obj_call", "rust", "same_free", "rust")
+	testAssertNoCallEdge(t, ctx, store, "same_chained_call", "rust", "same_free", "rust")
+	testAssertHasCallEdge(t, ctx, store, "same_inline_call", "rust", "local_mod_helper", "rust")
 }
 
 // TestResolve13582InheritedSelfStdlibMethod locks P2 #1: self/Self calls
@@ -389,4 +410,54 @@ impl Holder {
 		"src/holder.rs": rustSrc,
 	})
 	testAssertNoCallEdge(t, ctx, store, "check", "rust", "is_empty", "rust")
+}
+
+// TestResolve13582LexicalCMultiLineForAndSingleStmtInit locks Advisory P2 #1,
+// Advisory P2 #2, and P3: multi-line for headers keep codeParen across lines,
+// single-statement for bodies propagate pendingFor into compound-literal
+// initializers, and extractCDeclTokenIdent ignores sizeof(*p) array bounds.
+func TestResolve13582LexicalCMultiLineForAndSingleStmtInit(t *testing.T) {
+	if got := extractCDeclTokenIdent("arr[sizeof(*p)]"); got != "arr" {
+		t.Errorf("extractCDeclTokenIdent(arr[sizeof(*p)]) = %q, want %q", got, "arr")
+	}
+	if got := extractCDeclTokenIdent("(*fns[4])(int)"); got != "fns" {
+		t.Errorf("extractCDeclTokenIdent((*fns[4])(int)) = %q, want %q", got, "fns")
+	}
+
+	cSrc := `struct S { int fn; };
+int calc(int x) { return x + 1; }
+int other(int x) { return x; }
+
+int multiline_for(void) {
+    for (int calc = 0;
+         calc < 1;
+         calc++) {
+        other(calc);
+    }
+    return 0;
+}
+
+int single_stmt_for_init(void) {
+    struct S s;
+    for (int calc = 0; calc < 1; calc++)
+        s = (struct S){ .fn = calc };
+    return s.fn;
+}
+`
+	efLex := extractLexicalFile(extractedFile{
+		Path: "c_pkg/for_edge.c", Language: "c", Extractor: ExtractorLexical, ModulePath: "c_pkg",
+	}, []byte(cSrc))
+	for _, r := range efLex.RawRefs {
+		if r.EdgeKind == EdgeKindReferences && r.TargetName == "calc" {
+			t.Errorf("lexical for-loop local leaked REFERENCES to calc: %+v", r)
+		}
+	}
+
+	ctx := context.Background()
+	store := testOpenAndIndex(t, map[string]string{"c_pkg/for_edge.c": cSrc})
+	for _, e := range testQueryEdgesFromPath(t, ctx, store, "c_pkg/for_edge.c", EdgeKindReferences) {
+		if e.TargetUID == "c_pkg/for_edge.c:function:calc" {
+			t.Errorf("resolved for-loop local leaked REFERENCES to calc: %+v", e)
+		}
+	}
 }
