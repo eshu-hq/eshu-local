@@ -94,7 +94,7 @@ func envIntField(t *testing.T, m map[string]any, key string) int {
 // JS/TS/TSX top-level direct calls, arrow callback calls, function-reference
 // arguments, and enclosing function calls all appear with distinct call_line
 // values, plus Astro script event-listener callback references resolve to
-// synthetic file callers.
+// the Astro component caller (Badge.astro:component:Badge).
 func TestServeStdio13439FourCallerReproAndAstro(t *testing.T) {
 	const fourCallerSrc = "" +
 		"function target() { return 1; }\n" +
@@ -153,12 +153,15 @@ func TestServeStdio13439FourCallerReproAndAstro(t *testing.T) {
 			if fileCallerCount != 3 || !sawRunCaller {
 				t.Fatalf("fileCallerCount=%d sawRunCaller=%v, want 3 and true", fileCallerCount, sawRunCaller)
 			}
-			if truth := envTruth(env); truth["level"] == "exact" {
-				t.Fatalf("get_callers(target) with heuristic/REFERENCES edges must not claim exact: %+v", truth)
+			truth := envTruth(env)
+			if level, _ := truth["level"].(string); level == "" || level == "exact" {
+				t.Fatalf("get_callers(target) with heuristic/REFERENCES edges must report a non-exact truth.level, got %q: %+v", level, truth)
 			}
 		})
 	}
 
+	// extractAstroFile (extract_types.go) attributes non-import script references
+	// to the component node named after the file stem (Badge.astro:component:Badge).
 	t.Run("astro_script_reference", func(t *testing.T) {
 		t.Setenv("ESHU_HOME", t.TempDir())
 		repo := writeFixtureRepo(t, map[string]string{
@@ -171,22 +174,22 @@ func TestServeStdio13439FourCallerReproAndAstro(t *testing.T) {
 		env := s.call("get_callers", map[string]any{"symbol": "hideBadge"})
 		data, _ := env["data"].(map[string]any)
 		items := envItems(t, env)
-		if got := envIntField(t, data, "count"); got < 1 || len(items) < 1 {
-			t.Fatalf("get_callers(hideBadge) count=%d len(items)=%d, want >= 1; env=%+v", got, len(items), env)
+		if got := envIntField(t, data, "count"); got != 1 || len(items) != 1 {
+			t.Fatalf("get_callers(hideBadge) count=%d len(items)=%d, want 1; env=%+v", got, len(items), env)
 		}
-		foundAstroCaller := false
-		for _, it := range items {
-			sym, _ := it["symbol"].(map[string]any)
-			if sym["path"] == "Badge.astro" && (sym["uid"] == "Badge.astro:component:Badge" || sym["uid"] == "file:Badge.astro") {
-				foundAstroCaller = true
-				break
-			}
+		if got := envIntField(t, data, "total"); got != 1 {
+			t.Fatalf("get_callers(hideBadge) total=%d, want 1; env=%+v", got, env)
 		}
-		if !foundAstroCaller {
-			t.Fatalf("get_callers(hideBadge) missing Badge.astro caller: %+v", items)
+		if got := envIntField(t, items[0], "call_line"); got != 2 {
+			t.Fatalf("get_callers(hideBadge) call_line=%d, want 2; item=%+v", got, items[0])
 		}
-		if truth := envTruth(env); truth["level"] == "exact" {
-			t.Fatalf("get_callers(hideBadge) in astro repo must not claim exact: %+v", truth)
+		sym, _ := items[0]["symbol"].(map[string]any)
+		if sym["path"] != "Badge.astro" || sym["uid"] != "Badge.astro:component:Badge" {
+			t.Fatalf("get_callers(hideBadge) caller = %+v, want path=Badge.astro uid=Badge.astro:component:Badge", sym)
+		}
+		truth := envTruth(env)
+		if level, _ := truth["level"].(string); level == "" || level == "exact" {
+			t.Fatalf("get_callers(hideBadge) in astro repo must report a non-exact truth.level, got %q: %+v", level, truth)
 		}
 	})
 }
@@ -277,8 +280,8 @@ func TestServeStdio13584DeadCodeExtractorsAndPagination(t *testing.T) {
 		firstCount := envIntField(t, firstData, "count")
 		total := envIntField(t, firstData, "total")
 
-		if total < fnCount {
-			t.Fatalf("first page total = %d, want >= %d", total, fnCount)
+		if total != fnCount {
+			t.Fatalf("first page total = %d, want %d", total, fnCount)
 		}
 		if firstCount <= 0 || firstCount >= 200 || firstCount != len(firstItems) {
 			t.Fatalf("expected byte-budget trimmed first page: count=%d len(items)=%d total=%d", firstCount, len(firstItems), total)
@@ -292,11 +295,20 @@ func TestServeStdio13584DeadCodeExtractorsAndPagination(t *testing.T) {
 		}
 
 		truth := envTruth(first)
+		if truth["truncated"] != true {
+			t.Fatalf("first page truth.truncated = %v, want true; truth=%+v", truth["truncated"], truth)
+		}
+		if level, _ := truth["level"].(string); level != "partial" {
+			t.Fatalf("first page truth.level = %q, want partial; truth=%+v", level, truth)
+		}
 		rawOmissions, _ := truth["omissions"].([]any)
 		if len(rawOmissions) == 0 {
 			t.Fatalf("expected truth.omissions on byte-budget trimmed response, got %+v", truth)
 		}
 		omission0, _ := rawOmissions[0].(map[string]any)
+		if section, _ := omission0["section"].(string); section != "items" {
+			t.Fatalf("truth.omissions[0].section = %q, want items; omission=%+v", section, omission0)
+		}
 		if got := envIntField(t, omission0, "total"); got != total {
 			t.Fatalf("truth.omissions[0].total = %d, want full result-set total %d", got, total)
 		}
@@ -331,9 +343,15 @@ func TestServeStdio13584DeadCodeExtractorsAndPagination(t *testing.T) {
 			if count != len(items) {
 				t.Fatalf("page %d count=%d != len(items)=%d", page, count, len(items))
 			}
+			if gotTotal := envIntField(t, data, "total"); gotTotal != total {
+				t.Fatalf("page %d total=%d, want %d", page, gotTotal, total)
+			}
 			recordPage(page, items)
 			rawNext, hasNext := data["next_offset"]
 			if !hasNext || rawNext == nil {
+				if data["truncated"] != false {
+					t.Fatalf("final page %d truncated = %v, want false; data=%+v", page, data["truncated"], data)
+				}
 				break
 			}
 			nextVal := envIntField(t, data, "next_offset")
