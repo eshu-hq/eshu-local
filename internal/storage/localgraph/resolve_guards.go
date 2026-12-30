@@ -3,7 +3,10 @@
 
 package localgraph
 
-import "strings"
+import (
+	"regexp"
+	"strings"
+)
 
 func languagesCompatible(srcLang, dstLang string) bool {
 	if srcLang == "" || dstLang == "" {
@@ -175,6 +178,29 @@ func isRustStdlibMethodName(name string) bool {
 	return false
 }
 
+// isPythonStdlibMethodName reports whether name is a common Python builtin,
+// stdlib, or pathlib method. Such names on an unknown receiver carry no
+// evidence about an unrelated user-defined class method.
+func isPythonStdlibMethodName(name string) bool {
+	switch name {
+	case "join", "strip", "lstrip", "rstrip", "split", "rsplit", "splitlines",
+		"format", "replace", "lower", "upper", "title", "capitalize",
+		"startswith", "endswith", "find", "rfind", "index", "count",
+		"encode", "decode", "get", "items", "keys", "values", "update",
+		"pop", "setdefault", "clear", "copy", "append", "extend", "insert",
+		"remove", "sort", "reverse", "add", "discard", "union", "intersection",
+		"difference", "read", "readline", "readlines", "write", "writelines",
+		"close", "flush", "seek", "tell", "exists", "is_file", "is_dir",
+		"is_symlink", "mkdir", "rmdir", "unlink", "rename", "resolve",
+		"relative_to", "read_text", "write_text", "read_bytes", "write_bytes",
+		"iterdir", "glob", "rglob", "stat", "open", "with_suffix", "with_name",
+		"match", "search", "sub", "findall", "group", "groups", "hexdigest",
+		"digest", "isoformat", "strftime", "now", "total_seconds":
+		return true
+	}
+	return false
+}
+
 // cFnPtrExcludedNames are C words that can never name a callback function.
 var cFnPtrExcludedNames = makeKeywordSet(
 	"NULL true false sizeof alignof typeof if else for while do switch case " +
@@ -197,6 +223,9 @@ func isCFnPtrRefName(name string) bool {
 func cFnPtrValueName(raw string) string {
 	s := strings.TrimSpace(raw)
 	if idx := strings.LastIndex(s, "="); idx >= 0 {
+		if idx > 0 && strings.ContainsAny(string(s[idx-1]), "=!<>&|^+-*/%") {
+			return ""
+		}
 		s = strings.TrimSpace(s[idx+1:])
 	}
 	for {
@@ -211,6 +240,113 @@ func cFnPtrValueName(raw string) string {
 		return s
 	}
 	return ""
+}
+
+// hasSingleAssign reports whether s contains a single assignment '=' operator
+// (excluding '==', '!=', '<=', and '>=').
+func hasSingleAssign(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] != '=' {
+			continue
+		}
+		if i > 0 {
+			switch s[i-1] {
+			case '=', '!', '<', '>':
+				continue
+			}
+		}
+		if i+1 < len(s) && s[i+1] == '=' {
+			i++
+			continue
+		}
+		return true
+	}
+	return false
+}
+
+var (
+	reCLocalDeclPrefix = regexp.MustCompile(`^\s*(?:for\s*\(\s*)?(?:(?:const|static|volatile|unsigned|signed|register|auto|struct|enum|union|short|long)\s+)*([A-Za-z_][A-Za-z0-9_]*)[\s*]+([A-Za-z_][A-Za-z0-9_]*\s*(?:=|;|\[|,).*)`)
+	cNonTypeKeywords   = makeKeywordSet("return goto case else do sizeof typedef")
+)
+
+func extractCDeclTokenIdent(raw string) string {
+	s := raw
+	if eq := strings.IndexByte(s, '='); eq >= 0 {
+		s = s[:eq]
+	}
+	if br := strings.IndexByte(s, '['); br >= 0 {
+		s = s[:br]
+	}
+	s = strings.TrimSpace(strings.TrimLeft(strings.TrimSpace(s), "*"))
+	if isIdentifier(s) {
+		return s
+	}
+	return ""
+}
+
+func collectLexicalCLocals(cleanLines []string, startIdx, endIdx int) map[string]bool {
+	locals := make(map[string]bool)
+	sig := cleanLines[startIdx]
+	if open := strings.IndexByte(sig, '('); open >= 0 {
+		depth, closeIdx := 0, -1
+		for j := open; j < len(sig); j++ {
+			switch sig[j] {
+			case '(':
+				depth++
+			case ')':
+				depth--
+				if depth == 0 {
+					closeIdx = j
+				}
+			}
+			if closeIdx >= 0 {
+				break
+			}
+		}
+		if closeIdx > open+1 {
+			for _, p := range splitTopLevelCommas(sig[open+1 : closeIdx]) {
+				p = strings.TrimSpace(p)
+				if p == "" || p == "void" || p == "..." {
+					continue
+				}
+				if fp := strings.Index(p, "(*"); fp >= 0 {
+					if end := strings.IndexByte(p[fp+2:], ')'); end >= 0 {
+						name := strings.TrimSpace(strings.TrimLeft(p[fp+2:fp+2+end], "* "))
+						if isIdentifier(name) {
+							locals[name] = true
+						}
+					}
+					continue
+				}
+				if br := strings.IndexByte(p, '['); br >= 0 {
+					p = p[:br]
+				}
+				fields := strings.Fields(strings.ReplaceAll(p, "*", " "))
+				if len(fields) >= 2 && isIdentifier(fields[len(fields)-1]) {
+					locals[fields[len(fields)-1]] = true
+				}
+			}
+		}
+	}
+	for i := startIdx + 1; i < endIdx; i++ {
+		m := reCLocalDeclPrefix.FindStringSubmatch(cleanLines[i])
+		if m == nil {
+			continue
+		}
+		if _, skip := cNonTypeKeywords[m[1]]; skip {
+			continue
+		}
+		tail := m[2]
+		if semi := strings.IndexByte(tail, ';'); semi >= 0 {
+			tail = tail[:semi]
+		}
+		for _, item := range splitTopLevelCommas(tail) {
+			if name := extractCDeclTokenIdent(item); name != "" {
+				locals[name] = true
+			}
+		}
+	}
+	return locals
 }
 
 // splitTopLevelCommas splits s on commas outside (), [], and {} groups.
@@ -237,8 +373,12 @@ func splitTopLevelCommas(s string) []string {
 // as call arguments or struct-initializer values inside one function body.
 func appendCFnPtrRefs(out *extractedFile, cleanLines []string, node extractedNode) {
 	startIdx, endIdx := max(0, node.StartLine-1), min(len(cleanLines), node.EndLine)
+	if startIdx >= endIdx {
+		return
+	}
+	locals := collectLexicalCLocals(cleanLines, startIdx, endIdx)
 	emit := func(raw string, line int) {
-		if name := cFnPtrValueName(raw); name != "" {
+		if name := cFnPtrValueName(raw); name != "" && !locals[name] {
 			out.RawRefs = append(out.RawRefs, extractedRawRef{
 				SourceUID: node.UID, SourcePath: out.Path,
 				EdgeKind: EdgeKindReferences, TargetName: name, Line: line,
@@ -271,7 +411,7 @@ func appendCFnPtrRefs(out *extractedFile, cleanLines []string, node extractedNod
 		initText := ""
 		if inInit {
 			initText = line
-		} else if brace := strings.Index(line, "{"); brace >= 0 && strings.Contains(line[:brace], "=") {
+		} else if brace := strings.Index(line, "{"); brace >= 0 && hasSingleAssign(line[:brace]) {
 			inInit, initText = true, line[brace+1:]
 		}
 		if inInit {

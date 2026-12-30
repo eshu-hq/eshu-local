@@ -131,7 +131,7 @@ func resolveSingleRef(
 
 	switch {
 	case ref.Qualifier == "*":
-		target, method, ok = resolveMethodOnUnknownReceiver(meta, ref.SourceUID, cands)
+		target, method, ok = resolveMethodOnUnknownReceiver(meta, ref.SourceUID, false, cands)
 	case ref.Qualifier != "":
 		if alias, recv, hasDot := splitImportReceiverQualifier(ref); hasDot {
 			if impPaths, isImp := fileImports[alias]; isImp {
@@ -237,18 +237,22 @@ func resolveQualifiedMember(
 		return candidateNode{}, "", false
 	}
 	if isSelfReceiverQualifier(qualifier) {
-		return resolveMethodOnUnknownReceiver(meta, "", cands)
+		return resolveMethodOnUnknownReceiver(meta, "", true, cands)
 	}
-	return resolveMethodOnUnknownReceiver(meta, sourceUID, cands)
+	return resolveMethodOnUnknownReceiver(meta, sourceUID, false, cands)
 }
 
 func resolveMethodOnUnknownReceiver(
 	meta fileResolveMeta,
 	excludeSourceUID string,
+	isSelf bool,
 	cands []candidateNode,
 ) (candidateNode, string, bool) {
-	if len(cands) > 0 && meta.Language == "rust" && isRustStdlibMethodName(cands[0].Name) {
-		return candidateNode{}, "", false
+	if !isSelf && len(cands) > 0 {
+		if (meta.Language == "rust" && isRustStdlibMethodName(cands[0].Name)) ||
+			(meta.Language == "python" && isPythonStdlibMethodName(cands[0].Name)) {
+			return candidateNode{}, "", false
+		}
 	}
 	var methods []candidateNode
 	for _, c := range cands {

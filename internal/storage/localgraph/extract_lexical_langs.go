@@ -10,10 +10,12 @@ import (
 
 var (
 	// Rust patterns.
-	reRsUse  = regexp.MustCompile(`^\s*(?:pub\s+)?use\s+([^;]+);`)
-	reRsFn   = regexp.MustCompile(`^\s*(pub(?:\([^)]*\))?\s+)?(?:async\s+)?(?:unsafe\s+)?fn\s+([A-Za-z_][A-Za-z0-9_]*)`)
-	reRsType = regexp.MustCompile(`^\s*(pub(?:\([^)]*\))?\s+)?(struct|enum|trait|type)\s+([A-Za-z_][A-Za-z0-9_]*)(?:<[^>]*>)?(?:\s*:\s*([^{;]+))?`)
-	reRsImpl = regexp.MustCompile(`^\s*impl(?:<[^>]*>)?\s+(?:([A-Za-z_][A-Za-z0-9_:]*)(?:<[^>]*>)?\s+for\s+)?([A-Za-z_][A-Za-z0-9_]*)`)
+	reRsUse           = regexp.MustCompile(`^\s*(?:pub\s+)?use\s+([^;]+);`)
+	reRsMod           = regexp.MustCompile(`^\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+([A-Za-z_][A-Za-z0-9_]*)\s*;`)
+	reRsScopedModCall = regexp.MustCompile(`\b((?:crate|super)::(?:[a-z_][A-Za-z0-9_]*::)*([a-z_][A-Za-z0-9_]*))::[a-z_][A-Za-z0-9_]*\s*\(`)
+	reRsFn            = regexp.MustCompile(`^\s*(pub(?:\([^)]*\))?\s+)?(?:async\s+)?(?:unsafe\s+)?fn\s+([A-Za-z_][A-Za-z0-9_]*)`)
+	reRsType          = regexp.MustCompile(`^\s*(pub(?:\([^)]*\))?\s+)?(struct|enum|trait|type)\s+([A-Za-z_][A-Za-z0-9_]*)(?:<[^>]*>)?(?:\s*:\s*([^{;]+))?`)
+	reRsImpl          = regexp.MustCompile(`^\s*impl(?:<[^>]*>)?\s+(?:([A-Za-z_][A-Za-z0-9_:]*)(?:<[^>]*>)?\s+for\s+)?([A-Za-z_][A-Za-z0-9_]*)`)
 
 	// Ruby patterns.
 	reRbRequire = regexp.MustCompile(`^\s*require(?:_relative)?\s+['"]([^'"]+)['"]`)
@@ -50,6 +52,27 @@ func extractRust(
 				Line:       lineNum,
 			})
 			continue
+		}
+		if m := reRsMod.FindStringSubmatch(clean); m != nil {
+			out.RawRefs = append(out.RawRefs, extractedRawRef{
+				SourceUID:  fileModuleUID(out.Path),
+				SourcePath: out.Path,
+				EdgeKind:   EdgeKindImports,
+				TargetName: m[1],
+				Qualifier:  m[1],
+				Line:       lineNum,
+			})
+			continue
+		}
+		for _, m := range reRsScopedModCall.FindAllStringSubmatch(clean, -1) {
+			out.RawRefs = append(out.RawRefs, extractedRawRef{
+				SourceUID:  fileModuleUID(out.Path),
+				SourcePath: out.Path,
+				EdgeKind:   EdgeKindImports,
+				TargetName: m[1],
+				Qualifier:  m[2],
+				Line:       lineNum,
+			})
 		}
 		if m := reRsImpl.FindStringSubmatch(clean); m != nil {
 			endLine := findBraceBlockEnd(cleanLines, i)

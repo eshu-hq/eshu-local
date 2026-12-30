@@ -403,3 +403,85 @@ func (e *tsExtractor) collectRubyExceptionVar(n *tree_sitter.Node, locals map[st
 		e.collectRubyExceptionVar(n.Child(i), locals)
 	}
 }
+
+// extractCFnPtrRefs emits REFERENCES for bare C identifiers used as values,
+// skipping names shadowed by enclosing parameters or local variables.
+func (e *tsExtractor) extractCFnPtrRefs(n *tree_sitter.Node, callerUID string, locals map[string]bool) {
+	if n == nil || e.out.Language != "c" {
+		return
+	}
+	if callerUID == "" {
+		callerUID = fileModuleUID(e.out.Path)
+	}
+	switch n.Kind() {
+	case "identifier":
+		if name := e.text(n); !locals[name] && isCFnPtrRefName(name) {
+			e.addReference(callerUID, "", name, tsStartLine(n))
+		}
+	case "argument_list", "initializer_list", "initializer_pair", "pointer_expression", "parenthesized_expression":
+		for i := uint(0); i < n.ChildCount(); i++ {
+			e.extractCFnPtrRefs(n.Child(i), callerUID, locals)
+		}
+	}
+}
+
+func (e *tsExtractor) extractCDeclaratorIdent(n *tree_sitter.Node) string {
+	for n != nil {
+		switch n.Kind() {
+		case "identifier":
+			return e.text(n)
+		case "init_declarator", "pointer_declarator", "array_declarator", "function_declarator":
+			n = n.ChildByFieldName("declarator")
+		case "parenthesized_declarator":
+			if child := n.ChildByFieldName("declarator"); child != nil {
+				n = child
+			} else {
+				n = n.NamedChild(0)
+			}
+		default:
+			return ""
+		}
+	}
+	return ""
+}
+
+func (e *tsExtractor) collectCParams(decl *tree_sitter.Node) map[string]bool {
+	locals := make(map[string]bool)
+	for cur := decl; cur != nil; {
+		if cur.Kind() == "function_declarator" {
+			if params := cur.ChildByFieldName("parameters"); params != nil {
+				for i := uint(0); i < params.NamedChildCount(); i++ {
+					if p := params.NamedChild(i); p != nil && p.Kind() == "parameter_declaration" {
+						if name := e.extractCDeclaratorIdent(p.ChildByFieldName("declarator")); name != "" {
+							locals[name] = true
+						}
+					}
+				}
+			}
+		}
+		if child := cur.ChildByFieldName("declarator"); child != nil {
+			cur = child
+		} else if cur.Kind() == "parenthesized_declarator" {
+			cur = cur.NamedChild(0)
+		} else {
+			break
+		}
+	}
+	return locals
+}
+
+func (e *tsExtractor) collectCDeclLocals(n *tree_sitter.Node, locals map[string]bool) {
+	cursor := n.Walk()
+	defer cursor.Close()
+	for _, ch := range n.ChildrenByFieldName("declarator", cursor) {
+		node := &ch
+		if node.Kind() == "function_declarator" {
+			if inner := node.ChildByFieldName("declarator"); inner != nil && inner.Kind() == "identifier" {
+				continue
+			}
+		}
+		if name := e.extractCDeclaratorIdent(node); name != "" {
+			locals[name] = true
+		}
+	}
+}
