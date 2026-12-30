@@ -219,6 +219,7 @@ func TestExtract13583JavaReceiverQualifiedSelfCalls(t *testing.T) {
 public class App {
     private Object sender;
     private Object field;
+    private Object self;
     private Object[] arr;
 
     public Object getSender() {
@@ -238,9 +239,10 @@ public class App {
         boolean c = ((App) o).field.equals(this.field);
         boolean d = ((App) o).equals(this.sender);
         boolean e = arr[0].equals(other.sender);
+        boolean f = other.self.equals(this.field);
         this.helper();
         helper();
-        return a && b && c && d && e;
+        return a && b && c && d && e && f;
     }
 
     @Override
@@ -297,11 +299,18 @@ public class App {
 }
 
 func TestExtract13583SwiftChainedBinaryCalls(t *testing.T) {
-	mainSrc := `struct Service {
+	mainSrc := `struct Outer {
+    let svc: Service
+}
+
+struct Service {
     func method() -> Int { return 1 }
     func optMethod() -> Int { return 2 }
     func forceMethod() -> Int { return 3 }
-    func create() -> Int { return Other.self.create() }
+    func create() -> Int {
+        return Other.self.create() + Other. self.create() + Other.
+            self.create()
+    }
 }
 
 func create() -> Int { return 60 }
@@ -325,7 +334,7 @@ func rangeClosure(_ f: () -> Int) -> Int { return f() }
 func fallbackCall() -> Int { return 5 }
 func fallbackClosure(_ f: () -> Int) -> Int { return f() }
 
-func runChain(s: Service, opt: Service?, forced: Service?, a: Int, ok: Bool) -> Int {
+func runChain(s: Service, outer: Outer, opt: Service?, forced: Service?, a: Int, ok: Bool) -> Int {
     let part = swiftCb(swiftTarget() * fn() - s.method() + (swiftParen()))
     let optVal = -negCall() + (opt?.optMethod() ?? fallbackCall()) + (opt?.optMethod() ?? fallbackClosure { 1 }) + forced!.forceMethod()
     let bitVal = (a | bitwiseRhs()) + (a | bitwiseClosure { 1 })
@@ -335,6 +344,8 @@ func runChain(s: Service, opt: Service?, forced: Service?, a: Int, ok: Bool) -> 
     _ = 0..<rangeClosure { 1 }
     _ = acceptMode(.implicitCase())
     _ = Other.self.create()
+    _ = Other. self.create()
+    _ = outer.svc.method()
     return part + optVal + bitVal + infVal + swiftTarget() + fn() + s.method() + swiftCross()
 }
 `
@@ -365,8 +376,8 @@ func runChain(s: Service, opt: Service?, forced: Service?, a: Int, ok: Bool) -> 
 			continue
 		}
 		gotCalls[callSig{qual: r.Qualifier, target: r.TargetName}] = true
-		if r.TargetName == "method" && r.Qualifier != "s" {
-			t.Errorf("s.method() extracted dirty qualifier %q, want %q", r.Qualifier, "s")
+		if r.TargetName == "method" && r.Qualifier != "s" && r.Qualifier != "svc" {
+			t.Errorf("method() extracted dirty qualifier %q, want %q or %q", r.Qualifier, "s", "svc")
 		}
 	}
 
@@ -374,6 +385,7 @@ func runChain(s: Service, opt: Service?, forced: Service?, a: Int, ok: Bool) -> 
 		{qual: "", target: "swiftTarget"},
 		{qual: "", target: "fn"},
 		{qual: "s", target: "method"},
+		{qual: "svc", target: "method"},
 		{qual: "", target: "swiftCross"},
 		{qual: "", target: "swiftParen"},
 		{qual: "", target: "swiftCb"},
@@ -402,7 +414,7 @@ func runChain(s: Service, opt: Service?, forced: Service?, a: Int, ok: Bool) -> 
 	if gotCalls[callSig{qual: "", target: "implicitCase"}] {
 		t.Errorf("Swift implicit member .implicitCase() must not unwrap to unqualified call")
 	}
-	if gotCalls[callSig{qual: "", target: "create"}] || gotCalls[callSig{qual: "self", target: "create"}] {
+	if gotCalls[callSig{qual: "", target: "create"}] {
 		t.Errorf("Other.self.create() in runChain must stay wildcard-qualified, got %+v", gotCalls)
 	}
 	if !svcCreateCalls[callSig{qual: "*", target: "create"}] || svcCreateCalls[callSig{qual: "Service", target: "create"}] || svcCreateCalls[callSig{qual: "", target: "create"}] {

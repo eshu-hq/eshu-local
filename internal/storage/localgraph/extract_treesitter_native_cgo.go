@@ -487,7 +487,7 @@ func (e *tsExtractor) extractSwiftCall(n *tree_sitter.Node, className, callerUID
 	} else if fn != nil && fn.Kind() == "navigation_expression" {
 		qual := "*"
 		if recv := unwrap(fn.ChildByFieldName("target")); recv != nil && recv.Kind() == "navigation_expression" {
-			if s := strings.TrimPrefix(strings.TrimSpace(e.text(recv.ChildByFieldName("suffix"))), "."); s != "" && !isSelfReceiverQualifier(s) {
+			if s := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(e.text(recv.ChildByFieldName("suffix"))), ".")); s != "" && !isSelfReceiverQualifier(s) {
 				qual = s
 			}
 		} else if recv != nil && (recv.Kind() == "simple_identifier" || recv.Kind() == "self_expression" || recv.Kind() == "super_expression") {
