@@ -13,20 +13,18 @@ import (
 )
 
 type rustPendingImpl struct {
-	targetType string
-	traitName  string
-	line       int
+	targetType, traitName string
+	line                  int
 }
 
 type rustPendingModCall struct {
-	rawPath string
-	line    int
+	rawPath      string
+	line, refIdx int
 }
 
 type rustPendingParentImport struct {
-	modPath string
-	alias   string
-	line    int
+	modPath, alias string
+	line           int
 }
 
 type rustWalkState struct {
@@ -63,18 +61,6 @@ func isRustRootModKeyword(path string) bool {
 		}
 	}
 	return true
-}
-
-func rustParentModulePath(full string) string {
-	idx := strings.LastIndex(full, "::")
-	if idx <= 0 {
-		return ""
-	}
-	parent := strings.TrimSuffix(strings.TrimSpace(full[:idx]), "::")
-	if isRustRootModKeyword(parent) {
-		return ""
-	}
-	return parent
 }
 
 func isRustModulePath(rawPath string) bool {
@@ -142,7 +128,13 @@ func (e *tsExtractor) finalizeRustWalk(state *rustWalkState) {
 	for _, mc := range state.pendingModCalls {
 		checkPath := strings.TrimPrefix(mc.rawPath, "self::")
 		firstSeg, _, _ := strings.Cut(checkPath, "::")
-		if state.inlineMods[firstSeg] || state.importQuals[mc.rawPath] {
+		if state.inlineMods[firstSeg] {
+			if mc.refIdx >= 0 && mc.refIdx < len(e.out.RawRefs) {
+				e.out.RawRefs[mc.refIdx].Qualifier = mc.rawPath + "::"
+			}
+			continue
+		}
+		if state.importQuals[mc.rawPath] {
 			continue
 		}
 		e.rustAddImport(state, mc.rawPath, mc.rawPath, mc.line)
@@ -401,5 +393,98 @@ func (e *tsExtractor) collectRubyExceptionVar(n *tree_sitter.Node, locals map[st
 	}
 	for i := uint(0); i < n.ChildCount(); i++ {
 		e.collectRubyExceptionVar(n.Child(i), locals)
+	}
+}
+
+// extractCFnPtrRefs emits REFERENCES for bare C identifiers directly inside
+// an argument_list or initializer_list, skipping names shadowed by enclosing
+// parameters or local variables. Nested lists are not recursed here because
+// walkCCPPNode visits each one once in O(n) time.
+func (e *tsExtractor) extractCFnPtrRefs(n *tree_sitter.Node, callerUID string, locals map[string]bool) {
+	if n == nil || e.out.Language != "c" {
+		return
+	}
+	if callerUID == "" {
+		callerUID = fileModuleUID(e.out.Path)
+	}
+	for i := uint(0); i < n.ChildCount(); i++ {
+		e.extractCFnPtrValue(n.Child(i), callerUID, locals)
+	}
+}
+
+func (e *tsExtractor) extractCFnPtrValue(n *tree_sitter.Node, callerUID string, locals map[string]bool) {
+	if n == nil {
+		return
+	}
+	switch n.Kind() {
+	case "identifier":
+		if name := e.text(n); !locals[name] && isCFnPtrRefName(name) {
+			e.addReference(callerUID, "", name, tsStartLine(n))
+		}
+	case "initializer_pair", "pointer_expression", "parenthesized_expression":
+		for i := uint(0); i < n.ChildCount(); i++ {
+			e.extractCFnPtrValue(n.Child(i), callerUID, locals)
+		}
+	}
+}
+
+func (e *tsExtractor) extractCDeclaratorIdent(n *tree_sitter.Node) string {
+	for n != nil {
+		switch n.Kind() {
+		case "identifier":
+			return e.text(n)
+		case "init_declarator", "pointer_declarator", "array_declarator", "function_declarator":
+			n = n.ChildByFieldName("declarator")
+		case "parenthesized_declarator", "attributed_declarator":
+			if child := n.ChildByFieldName("declarator"); child != nil {
+				n = child
+			} else {
+				n = n.NamedChild(0)
+			}
+		default:
+			return ""
+		}
+	}
+	return ""
+}
+
+func (e *tsExtractor) collectCParams(decl *tree_sitter.Node) map[string]bool {
+	locals := make(map[string]bool)
+	for cur := decl; cur != nil; {
+		if cur.Kind() == "function_declarator" {
+			if params := cur.ChildByFieldName("parameters"); params != nil {
+				for i := uint(0); i < params.NamedChildCount(); i++ {
+					if p := params.NamedChild(i); p != nil && p.Kind() == "parameter_declaration" {
+						if name := e.extractCDeclaratorIdent(p.ChildByFieldName("declarator")); name != "" {
+							locals[name] = true
+						}
+					}
+				}
+			}
+		}
+		if child := cur.ChildByFieldName("declarator"); child != nil {
+			cur = child
+		} else if cur.Kind() == "parenthesized_declarator" || cur.Kind() == "attributed_declarator" {
+			cur = cur.NamedChild(0)
+		} else {
+			break
+		}
+	}
+	return locals
+}
+
+func (e *tsExtractor) collectCDeclLocals(n *tree_sitter.Node, locals map[string]bool) {
+	cursor := n.Walk()
+	defer cursor.Close()
+	for _, ch := range n.ChildrenByFieldName("declarator", cursor) {
+		node := &ch
+		if node.Kind() == "function_declarator" {
+			if inner := node.ChildByFieldName("declarator"); inner != nil && inner.Kind() == "identifier" {
+				continue
+			}
+		}
+		if name := e.extractCDeclaratorIdent(node); name != "" {
+			locals[name] = true
+		}
 	}
 }

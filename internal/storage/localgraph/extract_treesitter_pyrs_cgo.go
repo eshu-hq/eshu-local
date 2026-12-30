@@ -150,6 +150,9 @@ func (e *tsExtractor) extractPyCall(n *tree_sitter.Node, className, callerUID st
 			} else if obj.Kind() == "attribute" {
 				qual = e.text(obj.ChildByFieldName("attribute"))
 			}
+			if qual == "" {
+				qual = "*"
+			}
 		}
 		e.addCall(callerUID, className, qual, e.text(attr), line)
 	}
@@ -384,8 +387,13 @@ func (e *tsExtractor) extractRustCall(n *tree_sitter.Node, implType, callerUID s
 		val := fn.ChildByFieldName("value")
 		if field != nil {
 			qual := ""
-			if val != nil && (val.Kind() == "identifier" || val.Kind() == "self") {
-				qual = e.text(val)
+			if val != nil {
+				if val.Kind() == "identifier" || val.Kind() == "self" {
+					qual = e.text(val)
+				}
+				if qual == "" {
+					qual = "*"
+				}
 			}
 			e.addCall(callerUID, implType, qual, e.text(field), line)
 		}
@@ -399,11 +407,14 @@ func (e *tsExtractor) extractRustCall(n *tree_sitter.Node, implType, callerUID s
 		rawPath := strings.TrimPrefix(strings.TrimSpace(e.text(pathNode)), "::")
 		switch {
 		case isRustModulePath(rawPath):
-			state.pendingModCalls = append(state.pendingModCalls, rustPendingModCall{
-				rawPath: rawPath,
-				line:    line,
-			})
+			refIdx := len(e.out.RawRefs)
 			e.addCall(callerUID, implType, rawPath, target, line)
+			if len(e.out.RawRefs) == refIdx {
+				refIdx = -1
+			}
+			state.pendingModCalls = append(state.pendingModCalls, rustPendingModCall{
+				rawPath: rawPath, line: line, refIdx: refIdx,
+			})
 		case rawPath == "self":
 			e.addCall(callerUID, implType, "", target, line)
 		case rawPath == "super" || rawPath == "crate":
@@ -413,6 +424,18 @@ func (e *tsExtractor) extractRustCall(n *tree_sitter.Node, implType, callerUID s
 			e.addCall(callerUID, implType, qual, target, line)
 		}
 	}
+}
+
+func rustParentModulePath(full string) string {
+	idx := strings.LastIndex(full, "::")
+	if idx <= 0 {
+		return ""
+	}
+	parent := strings.TrimSuffix(strings.TrimSpace(full[:idx]), "::")
+	if isRustRootModKeyword(parent) {
+		return ""
+	}
+	return parent
 }
 
 func rustBaseTypeName(raw string) string {

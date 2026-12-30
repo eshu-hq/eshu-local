@@ -252,7 +252,10 @@ func collectPrecedingDecorators(rawLines []string, idx int) string {
 	return strings.Join(decs, " ")
 }
 
-func scanBodyCalls(out *extractedFile, cleanLines []string, node extractedNode) {
+func scanBodyCalls(out *extractedFile, cleanLines []string, node extractedNode, rustInlineMods map[string]bool) {
+	if out.Language == "c" {
+		appendCFnPtrRefs(out, cleanLines, node)
+	}
 	startIdx, endIdx := max(0, node.StartLine-1), min(len(cleanLines), node.EndLine)
 	for i := startIdx; i < endIdx; i++ {
 		line := cleanLines[i]
@@ -260,14 +263,13 @@ func scanBodyCalls(out *extractedFile, cleanLines []string, node extractedNode) 
 			qualifier, target := "", line[idx[4]:idx[5]]
 			if idx[2] >= 0 {
 				qualifier = line[idx[2]:idx[3]]
+				if rustInlineMods[qualifier] && strings.Contains(line[idx[3]:idx[4]], "::") && isRustInlineModPrefix(line[:idx[2]]) {
+					qualifier += "::"
+				}
 			} else if pre := strings.TrimRight(line[:idx[4]], " \t"); (strings.HasSuffix(pre, ".") && !strings.HasSuffix(pre, "..")) || strings.HasSuffix(pre, "->") {
 				qualifier = "*"
 			}
-			if target == "" || (qualifier == "" && isCallKeyword(out.Language, target)) {
-				continue
-			}
-			// Skip the declaration signature itself on start line.
-			if i+1 == node.StartLine && target == node.Name && qualifier == "" {
+			if target == "" || (qualifier == "" && (isCallKeyword(out.Language, target) || (i+1 == node.StartLine && target == node.Name))) {
 				continue
 			}
 			if qualifier == "this" || qualifier == "self" {
@@ -311,9 +313,7 @@ func isIdentifier(s string) bool {
 	}
 	for i := 0; i < len(s); i++ {
 		c := s[i]
-		isAlpha := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_'
-		isDigit := c >= '0' && c <= '9'
-		if !isAlpha && (i == 0 || !isDigit) {
+		if (c < 'a' || c > 'z') && (c < 'A' || c > 'Z') && c != '_' && (i == 0 || c < '0' || c > '9') {
 			return false
 		}
 	}

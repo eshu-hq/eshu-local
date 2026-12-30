@@ -12,6 +12,10 @@ import (
 )
 
 func (e *tsExtractor) walkCCPP(n *tree_sitter.Node, className, callerUID string) {
+	e.walkCCPPNode(n, className, callerUID, nil)
+}
+
+func (e *tsExtractor) walkCCPPNode(n *tree_sitter.Node, className, callerUID string, locals map[string]bool) {
 	if n == nil {
 		return
 	}
@@ -26,11 +30,8 @@ func (e *tsExtractor) walkCCPP(n *tree_sitter.Node, className, callerUID string)
 			return
 		}
 	case "type_definition":
-		if decl := n.ChildByFieldName("declarator"); decl != nil {
-			name := e.extractCCPPDeclName(decl)
-			if name != "" {
-				e.addNode(n, name, "type", "", true, false, "")
-			}
+		if name := e.extractCCPPDeclName(n.ChildByFieldName("declarator")); name != "" {
+			e.addNode(n, name, "type", "", true, false, "")
 		}
 		return
 	case "alias_declaration":
@@ -41,36 +42,40 @@ func (e *tsExtractor) walkCCPP(n *tree_sitter.Node, className, callerUID string)
 	case "function_definition":
 		e.extractCCPPFunc(n, className)
 		return
+	case "compound_statement", "for_statement":
+		if locals != nil {
+			locals = cloneStringSet(locals)
+		}
+	case "declaration":
+		if locals != nil {
+			e.collectCDeclLocals(n, locals)
+		}
 	case "call_expression":
 		e.extractCCPPCall(n, className, callerUID)
+	case "argument_list", "initializer_list":
+		e.extractCFnPtrRefs(n, callerUID, locals)
 	}
-
 	for i := uint(0); i < n.ChildCount(); i++ {
-		e.walkCCPP(n.Child(i), className, callerUID)
+		e.walkCCPPNode(n.Child(i), className, callerUID, locals)
 	}
 }
 
 func (e *tsExtractor) extractCCPPType(n *tree_sitter.Node) bool {
-	body := n.ChildByFieldName("body")
-	if body == nil {
-		return false
-	}
-	name := e.text(n.ChildByFieldName("name"))
-	if name == "" {
+	body, name := n.ChildByFieldName("body"), e.text(n.ChildByFieldName("name"))
+	if body == nil || name == "" {
 		return false
 	}
 	kind := "struct"
-	switch n.Kind() {
-	case "class_specifier":
+	if n.Kind() == "class_specifier" {
 		kind = "class"
-	case "enum_specifier", "union_specifier":
+	} else if n.Kind() == "enum_specifier" || n.Kind() == "union_specifier" {
 		kind = "type"
 	}
 	uid := e.addNode(n, name, kind, "", true, false, "")
 	if bases := tsFindFirstChildByKinds(n, "base_class_clause"); bases != nil {
 		e.addInherits(uid, strings.TrimPrefix(e.text(bases), ":"), tsStartLine(bases))
 	}
-	e.walkCCPP(body, name, "")
+	e.walkCCPPNode(body, name, "", nil)
 	return true
 }
 
@@ -90,27 +95,23 @@ func (e *tsExtractor) extractCCPPFunc(n *tree_sitter.Node, className string) {
 	exported := !strings.Contains(e.signature(n, ""), "static ") && !strings.HasPrefix(name, "_")
 	uid := e.addNode(n, name, kind, recv, exported, false, "")
 	if body := n.ChildByFieldName("body"); body != nil {
-		e.walkCCPP(body, recv, uid)
+		var locals map[string]bool
+		if e.out.Language == "c" {
+			locals = e.collectCParams(decl)
+		}
+		e.walkCCPPNode(body, recv, uid, locals)
 	}
 }
 
 func (e *tsExtractor) extractCCPPFuncName(n *tree_sitter.Node) (receiver, name string) {
 	for n != nil {
 		switch n.Kind() {
-		case "function_declarator", "pointer_declarator", "reference_declarator", "parenthesized_declarator":
-			n = n.ChildByFieldName("declarator")
 		case "qualified_identifier":
-			scope := e.text(n.ChildByFieldName("scope"))
-			id := e.text(n.ChildByFieldName("name"))
-			return rustBaseTypeName(scope), id
+			return rustBaseTypeName(e.text(n.ChildByFieldName("scope"))), e.text(n.ChildByFieldName("name"))
 		case "identifier", "field_identifier", "destructor_name", "operator_name":
 			return "", e.text(n)
 		default:
-			if child := n.ChildByFieldName("declarator"); child != nil {
-				n = child
-			} else {
-				return "", ""
-			}
+			n = n.ChildByFieldName("declarator")
 		}
 	}
 	return "", ""
@@ -118,26 +119,17 @@ func (e *tsExtractor) extractCCPPFuncName(n *tree_sitter.Node) (receiver, name s
 
 func (e *tsExtractor) extractCCPPDeclName(n *tree_sitter.Node) string {
 	for n != nil {
-		switch n.Kind() {
-		case "type_identifier", "identifier":
+		if n.Kind() == "type_identifier" || n.Kind() == "identifier" {
 			return e.text(n)
-		default:
-			if child := n.ChildByFieldName("declarator"); child != nil {
-				n = child
-			} else {
-				return ""
-			}
 		}
+		n = n.ChildByFieldName("declarator")
 	}
 	return ""
 }
 
 func (e *tsExtractor) extractCCPPCall(n *tree_sitter.Node, className, callerUID string) {
-	if callerUID == "" {
-		return
-	}
 	fn := n.ChildByFieldName("function")
-	if fn == nil {
+	if callerUID == "" || fn == nil {
 		return
 	}
 	line := tsStartLine(n)
@@ -145,13 +137,9 @@ func (e *tsExtractor) extractCCPPCall(n *tree_sitter.Node, className, callerUID 
 	case "identifier":
 		e.addCall(callerUID, className, "", e.text(fn), line)
 	case "field_expression":
-		field := e.text(fn.ChildByFieldName("field"))
-		arg := e.text(fn.ChildByFieldName("argument"))
-		e.addCall(callerUID, className, arg, field, line)
+		e.addCall(callerUID, className, e.text(fn.ChildByFieldName("argument")), e.text(fn.ChildByFieldName("field")), line)
 	case "qualified_identifier":
-		scope := rustBaseTypeName(e.text(fn.ChildByFieldName("scope")))
-		name := e.text(fn.ChildByFieldName("name"))
-		e.addCall(callerUID, className, scope, name, line)
+		e.addCall(callerUID, className, rustBaseTypeName(e.text(fn.ChildByFieldName("scope"))), e.text(fn.ChildByFieldName("name")), line)
 	}
 }
 

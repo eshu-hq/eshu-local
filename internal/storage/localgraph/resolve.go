@@ -131,7 +131,11 @@ func resolveSingleRef(
 
 	switch {
 	case ref.Qualifier == "*":
-		target, method, ok = resolveMethodOnUnknownReceiver(meta, ref.SourceUID, cands)
+		target, method, ok = resolveMethodOnUnknownReceiver(meta, ref.SourceUID, false, cands)
+	case meta.Language == "rust" && strings.HasSuffix(ref.Qualifier, "::"):
+		if sameFile := filterByPath(filterOutMethods(cands), meta.Path); len(sameFile) == 1 {
+			target, method, ok = sameFile[0], ResolutionSameFile, true
+		}
 	case ref.Qualifier != "":
 		if alias, recv, hasDot := splitImportReceiverQualifier(ref); hasDot {
 			if impPaths, isImp := fileImports[alias]; isImp {
@@ -146,7 +150,7 @@ func resolveSingleRef(
 			}
 			target, method, ok = resolveByImportBinding(meta, cands, impPaths, true, rctx, recvFilter)
 		} else {
-			target, method, ok = resolveQualifiedMember(meta, ref.SourceUID, ref.Qualifier, cands)
+			target, method, ok = resolveQualifiedMember(meta, ref.SourceUID, ref.Qualifier, cands, rctx)
 		}
 	default:
 		target, method, ok = resolveUnqualified(meta, ref, cands, fileImports, rctx)
@@ -223,6 +227,7 @@ func resolveQualifiedMember(
 	sourceUID string,
 	qualifier string,
 	cands []candidateNode,
+	rctx resolveContext,
 ) (candidateNode, string, bool) {
 	var recvMatches []candidateNode
 	for _, c := range cands {
@@ -236,17 +241,26 @@ func resolveQualifiedMember(
 	if isStdlibQualifier(meta.Language, qualifier) {
 		return candidateNode{}, "", false
 	}
-	if isSelfReceiverQualifier(qualifier) {
-		return resolveMethodOnUnknownReceiver(meta, "", cands)
+	isSelf := isSelfReceiverQualifier(qualifier) ||
+		sourceUIDHasReceiver(meta, sourceUID, qualifier, rctx.candidatesByName[qualifier])
+	if isSelf {
+		return resolveMethodOnUnknownReceiver(meta, "", true, cands)
 	}
-	return resolveMethodOnUnknownReceiver(meta, sourceUID, cands)
+	return resolveMethodOnUnknownReceiver(meta, sourceUID, false, cands)
 }
 
 func resolveMethodOnUnknownReceiver(
 	meta fileResolveMeta,
 	excludeSourceUID string,
+	isSelf bool,
 	cands []candidateNode,
 ) (candidateNode, string, bool) {
+	if !isSelf && len(cands) > 0 {
+		if (meta.Language == "rust" && isRustStdlibMethodName(cands[0].Name)) ||
+			(meta.Language == "python" && isPythonStdlibMethodName(cands[0].Name)) {
+			return candidateNode{}, "", false
+		}
+	}
 	var methods []candidateNode
 	for _, c := range cands {
 		if c.Kind == "method" {
@@ -257,7 +271,12 @@ func resolveMethodOnUnknownReceiver(
 	var method string
 	var ok bool
 	if len(methods) == 0 {
-		if meta.Extractor == ExtractorGoAST {
+		// An attribute call on an unknown, non-import receiver in an
+		// explicit-receiver language is a method call, so it must never
+		// bind to a top-level free function by name alone (#13582).
+		// Imported module calls already resolved via import_binding,
+		// and Rust inline-module `::` calls resolve via their "::" suffix.
+		if meta.Extractor == ExtractorGoAST || isExplicitReceiverLanguage(meta.Language) {
 			return candidateNode{}, "", false
 		}
 		target, method, ok = resolveTiered(meta, cands, false)

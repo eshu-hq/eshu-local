@@ -116,6 +116,9 @@ func queryRawRefsChunk(
 		byPath[r.SourcePath] = append(byPath[r.SourcePath], r)
 		if r.EdgeKind != EdgeKindImports {
 			targetNames[r.TargetName] = struct{}{}
+			if r.Qualifier != "" && strings.Contains(r.SourceUID, ":function:"+r.Qualifier+".") {
+				targetNames[r.Qualifier] = struct{}{}
+			}
 		}
 	}
 	if err := rows.Err(); err != nil {
