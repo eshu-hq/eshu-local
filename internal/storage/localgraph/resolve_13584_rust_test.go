@@ -178,6 +178,58 @@ pub fn from_main() {
 		})
 		assert13584Callers(t, storeFile, "src/commands.rs:function:priv_helper", []string{"from_child", "from_grandchild"})
 	})
+
+	t.Run("use_super_parent_and_relative_visibility", func(t *testing.T) {
+		storeFile, _ := index13584Repo(t, map[string]string{
+			"crates/cli/src/lib.rs":                  `pub fn helper() {}`,
+			"crates/cli/src/missing.rs":              `pub fn escaped_fn() {}`,
+			"crates/cli/src/commands.rs":             "pub mod claude_hook;\npub mod setup;\npub fn parent_fn() {}\nfn priv_helper() {}\n",
+			"crates/cli/src/commands/claude_hook.rs": `fn private_in_file() {}`,
+			"crates/cli/src/commands/setup.rs": `
+use super::parent_fn;
+use super::super::helper;
+pub fn run_setup() {
+    parent_fn();
+    helper();
+    super::priv_helper();
+    super::claude_hook::private_in_file();
+    super::missing::escaped_fn();
+}
+`,
+		})
+		const setupFileFn = "crates/cli/src/commands/setup.rs:function:run_setup"
+		assert13584EdgeCount(t, storeFile, setupFileFn, "crates/cli/src/commands.rs:function:parent_fn", EdgeKindCalls, ResolutionImportBinding, 1)
+		assert13584EdgeCount(t, storeFile, setupFileFn, "crates/cli/src/lib.rs:function:helper", EdgeKindCalls, ResolutionImportBinding, 1)
+		assert13584EdgeCount(t, storeFile, setupFileFn, "crates/cli/src/commands.rs:function:priv_helper", EdgeKindCalls, ResolutionImportBinding, 1)
+		assert13584EdgeCount(t, storeFile, setupFileFn, "crates/cli/src/commands/claude_hook.rs:function:private_in_file", EdgeKindCalls, "", 0)
+		assert13584EdgeCount(t, storeFile, setupFileFn, "crates/cli/src/missing.rs:function:escaped_fn", EdgeKindCalls, "", 0)
+
+		storeMod, _ := index13584Repo(t, map[string]string{
+			"src/lib.rs":                  `pub fn helper() {}`,
+			"src/missing.rs":              `pub fn escaped_fn() {}`,
+			"src/commands/mod.rs":         "pub mod claude_hook;\npub mod setup;\npub fn parent_fn() {}\nfn priv_helper() {}\n",
+			"src/commands/claude_hook.rs": `fn private_in_file() {}`,
+			"src/other/mod.rs":            "pub fn from_other() {\n    super::commands::priv_helper();\n}\n",
+			"src/commands/setup.rs": `
+use super::parent_fn;
+use super::super::helper;
+pub fn run_setup() {
+    parent_fn();
+    helper();
+    super::priv_helper();
+    super::claude_hook::private_in_file();
+    super::missing::escaped_fn();
+}
+`,
+		})
+		const setupModFn = "src/commands/setup.rs:function:run_setup"
+		assert13584EdgeCount(t, storeMod, setupModFn, "src/commands/mod.rs:function:parent_fn", EdgeKindCalls, ResolutionImportBinding, 1)
+		assert13584EdgeCount(t, storeMod, setupModFn, "src/lib.rs:function:helper", EdgeKindCalls, ResolutionImportBinding, 1)
+		assert13584EdgeCount(t, storeMod, setupModFn, "src/commands/mod.rs:function:priv_helper", EdgeKindCalls, ResolutionImportBinding, 1)
+		assert13584EdgeCount(t, storeMod, setupModFn, "src/commands/claude_hook.rs:function:private_in_file", EdgeKindCalls, "", 0)
+		assert13584EdgeCount(t, storeMod, "src/other/mod.rs:function:from_other", "src/commands/mod.rs:function:priv_helper", EdgeKindCalls, "", 0)
+		assert13584EdgeCount(t, storeMod, setupModFn, "src/missing.rs:function:escaped_fn", EdgeKindCalls, "", 0)
+	})
 }
 
 func Test13584RustMultiCrateAndFileModReexportUnit(t *testing.T) {
@@ -304,6 +356,40 @@ func Test13584RustMultiCrateAndFileModReexportUnit(t *testing.T) {
 	}
 	if candidateMatchesImport(setupMeta, privSibling, "crate::commands", reexpCtx) {
 		t.Errorf("src/commands/setup.rs calling crate::commands must not see private sibling %s", privSibling.Path)
+	}
+
+	// Relative super:: / super::super:: imports and visibility boundaries.
+	otherModMeta := fileResolveMeta{Path: "src/other/mod.rs", Language: "rust", Extractor: ExtractorLexical, ModulePath: "src/other"}
+	libHelper := candidateNode{UID: "lib_helper", Path: "src/lib.rs", Name: "helper", Kind: "function", Language: "rust", Exported: true, ModulePath: "src"}
+	missingCand := candidateNode{UID: "missing_fn", Path: "src/missing.rs", Name: "escaped_fn", Kind: "function", Language: "rust", Exported: true, ModulePath: "src"}
+	if !candidateMatchesImport(setupMeta, modRoot, "super::run_cmd", reexpCtx) {
+		t.Errorf("setup.rs use super::run_cmd should match commands/mod.rs")
+	}
+	if !candidateMatchesImport(setupMeta, libHelper, "super::super::helper", reexpCtx) {
+		t.Errorf("setup.rs use super::super::helper should match src/lib.rs")
+	}
+	if candidateMatchesImport(setupMeta, missingCand, "super::missing::escaped_fn", reexpCtx) {
+		t.Errorf("setup.rs super::missing::escaped_fn must not match src/missing.rs")
+	}
+	if candidateMatchesImport(setupMeta, privFileMod, "super::claude_hook", reexpCtx) {
+		t.Errorf("setup.rs super::claude_hook must not match private claude_hook.rs item")
+	}
+	if candidateMatchesImport(otherModMeta, privModAncestor, "super::commands", reexpCtx) {
+		t.Errorf("other/mod.rs super::commands must not match private commands/mod.rs item")
+	}
+	if !candidateMatchesImport(setupMeta, privModAncestor, "super", reexpCtx) {
+		t.Errorf("setup.rs super should still see private commands/mod.rs ancestor")
+	}
+	fileModCtx := resolveContext{
+		indexedModules: map[string]map[string]struct{}{"src": {"rust": {}}, "src/commands": {"rust": {}}},
+		indexedFiles: map[string]indexedFileEntry{
+			"src/commands.rs":       {Path: "src/commands.rs", ModulePath: "src", Language: "rust"},
+			"src/commands/setup.rs": {Path: "src/commands/setup.rs", ModulePath: "src/commands", Language: "rust"},
+		},
+	}
+	initResolveIndexes(&fileModCtx)
+	if !candidateMatchesImport(setupMeta, privFileAncestor, "super::priv_helper", fileModCtx) {
+		t.Errorf("setup.rs use super::priv_helper should see private commands.rs ancestor")
 	}
 }
 

@@ -140,7 +140,7 @@ func resolveRustRelativeImport(meta fileResolveMeta, impPath string, rctx resolv
 		}
 	}
 	if isModRSSubfile {
-		if len(rem) == 0 {
+		if len(rem) <= 1 {
 			if d, ok := popDirs(baseDir, superCount-1); ok {
 				if d != "." && d != "" {
 					if _, hasMod := rctx.indexedFiles[path.Clean(path.Join(d, "mod.rs"))]; !hasMod {
@@ -265,9 +265,9 @@ func candidateMatchesImport(meta fileResolveMeta, c candidateNode, impPath strin
 			return false
 		}
 		if exactFile != "" {
-			return c.Path == exactFile || (c.Exported && c.ModulePath == strings.TrimSuffix(exactFile, path.Ext(exactFile)))
+			return (c.Path == exactFile && isRustNonRelativeVisible(meta, c)) || (c.Exported && c.ModulePath == strings.TrimSuffix(exactFile, path.Ext(exactFile)))
 		}
-		return c.ModulePath == targetMod && (c.Exported || isRustDirModuleFile(c.Path) || c.Path == meta.Path)
+		return c.ModulePath == targetMod && isRustNonRelativeVisible(meta, c)
 	}
 	if isJSTSLanguage(meta.Language) && strings.HasPrefix(impPath, ".") {
 		if barrelFiles := resolveJSTSBarrelFiles(meta, impPath, rctx); len(barrelFiles) > 0 {
