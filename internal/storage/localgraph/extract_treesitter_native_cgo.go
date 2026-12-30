@@ -465,20 +465,36 @@ func (e *tsExtractor) extractSwiftCall(n *tree_sitter.Node, className, callerUID
 	if callerUID == "" || n.ChildCount() == 0 {
 		return
 	}
-	fn := n.Child(0)
-	if fn == nil {
-		return
-	}
-	line := tsStartLine(n)
-	switch fn.Kind() {
-	case "simple_identifier":
-		e.addCall(callerUID, className, "", e.text(fn), line)
-	case "navigation_expression":
-		parts := strings.Split(e.text(fn), ".")
-		if len(parts) >= 2 {
-			method := strings.TrimSpace(parts[len(parts)-1])
-			qual := strings.TrimRight(strings.TrimSpace(parts[len(parts)-2]), "?!")
-			e.addCall(callerUID, className, qual, method, line)
+	unwrap := func(cur *tree_sitter.Node) *tree_sitter.Node {
+		for cur != nil {
+			switch cur.Kind() {
+			case "additive_expression", "multiplicative_expression", "bitwise_operation", "infix_expression", "range_expression":
+				cur = cur.ChildByFieldName("rhs")
+			case "prefix_expression", "postfix_expression":
+				if cur.Kind() == "prefix_expression" && strings.HasPrefix(e.text(cur), ".") {
+					return cur
+				}
+				cur = cur.ChildByFieldName("target")
+			default:
+				return cur
+			}
 		}
+		return nil
+	}
+	switch fn := unwrap(n.Child(0)); {
+	case fn == nil:
+	case fn.Kind() == "simple_identifier":
+		e.addCall(callerUID, className, "", e.text(fn), tsStartLine(fn))
+	case fn.Kind() == "navigation_expression":
+		method := strings.TrimPrefix(strings.TrimSpace(e.text(fn.ChildByFieldName("suffix"))), ".")
+		qual := "*"
+		switch recv := unwrap(fn.ChildByFieldName("target")); {
+		case recv == nil:
+		case recv.Kind() == "navigation_expression":
+			qual = strings.TrimPrefix(strings.TrimSpace(e.text(recv.ChildByFieldName("suffix"))), ".")
+		case recv.Kind() == "simple_identifier", recv.Kind() == "self_expression", recv.Kind() == "super_expression":
+			qual = strings.TrimRight(strings.TrimSpace(e.text(recv)), "?!")
+		}
+		e.addCall(callerUID, className, qual, method, tsStartLine(fn))
 	}
 }

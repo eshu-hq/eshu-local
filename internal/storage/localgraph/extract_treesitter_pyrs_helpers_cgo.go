@@ -346,6 +346,49 @@ func (e *tsExtractor) collectRubyAssignTargets(
 	}
 }
 
+func (e *tsExtractor) addScopedPythonNode(
+	n *tree_sitter.Node,
+	name, kind, receiver, enclosingScope string,
+	exported, isTest bool,
+	decorators string,
+) string {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return ""
+	}
+	uidScope := receiver
+	if uidScope == "" {
+		uidScope = enclosingScope
+	}
+	uid := e.uids.next(e.out.Path, kind, uidScope, name)
+	startLine := tsStartLine(n)
+	endLine := max(startLine, tsEndLine(n))
+	e.out.Nodes = append(e.out.Nodes, extractedNode{
+		UID:        uid,
+		Path:       e.out.Path,
+		Name:       name,
+		Qualified:  qualifiedSymbolName(e.out.ModulePath, uidScope, name),
+		Kind:       kind,
+		Language:   e.out.Language,
+		Extractor:  ExtractorTreeSitter,
+		Exported:   exported,
+		IsTest:     e.isTest || isTest,
+		StartLine:  startLine,
+		EndLine:    endLine,
+		Signature:  e.signature(n, decorators),
+		Receiver:   receiver,
+		ModulePath: e.out.ModulePath,
+	})
+	return uid
+}
+
+func joinPythonScope(scope, name string) string {
+	if scope == "" {
+		return name
+	}
+	return scope + "." + name
+}
+
 func (e *tsExtractor) collectRubyExceptionVar(n *tree_sitter.Node, locals map[string]bool) {
 	if n == nil || locals == nil {
 		return

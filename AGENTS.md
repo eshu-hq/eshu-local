@@ -13,12 +13,16 @@
   extract_treesitter_jsts_dogfood_test.go,
   extract_treesitter_pyrs_rb_dogfood_test.go, resolve_cross_lang_test.go,
   indexer_transparency_test.go). They stay byte-faithful to upstream,
-  with one recorded deviation: indexer_transparency_test.go swaps
+  with two recorded deviations: (1) indexer_transparency_test.go swaps
   its two `.astro` fixtures for `.dart`/`.nix` because `.astro` is
   now an indexed language, so Astro files can no longer stand in for
-  unindexed content in that test. The swap preserves the file at
-  524 lines; the cap still applies to every non-test and newly added
-  file, and no further oversize files may be added.
+  unindexed content in that test (preserving the file at 524 lines);
+  (2) dogfood_14lang_cgo_test.go updates two hardcoded nested-def UID
+  literals at lines 731 and 740 to
+  `core/service.py:function:Service.execute.inner_closure` (arbiter
+  ruling, eshu-hq/eshu#13583; line count unchanged at 1579). The cap
+  still applies to every non-test and newly added file, and no further
+  oversize files may be added.
 - MIT SPDX header on every `.go` file.
 - Run `make verify` (vet, lint, CGO + no-CGO tests, race) before handing back.
 - Use `rg` / `rg --files`, never `grep` / `find`.
