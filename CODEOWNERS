@@ -1,0 +1,19 @@
+# CODEOWNERS for eshu-local.
+# Default ownership for the whole tree.
+* @linuxdynasty
+
+# Binary entrypoint and command wiring.
+/cmd/ @linuxdynasty
+
+# Local graph storage, indexing, and git hook support.
+/internal/ @linuxdynasty
+
+# Project documentation.
+/docs/ @linuxdynasty
+
+# CI workflows and automation.
+/.github/ @linuxdynasty
+
+# Go module pins.
+/go.mod @linuxdynasty
+/go.sum @linuxdynasty
