@@ -267,16 +267,21 @@ public class App {
 		seenQuals[key][r.Qualifier] = true
 	}
 
-	if seenQuals[equalsUID+"->equals"][""] || seenQuals[equalsUID+"->equals"]["this"] {
-		t.Errorf("App.equals emitted unqualified/this qualifier for receiver-qualified equals(): %v", seenQuals[equalsUID+"->equals"])
+	if seenQuals[equalsUID+"->equals"][""] || seenQuals[equalsUID+"->equals"]["App"] {
+		t.Errorf("App.equals emitted unqualified/self-receiver qualifier for receiver-qualified equals(): %v", seenQuals[equalsUID+"->equals"])
 	}
 	for _, wantQual := range []string{"*", "sender", "field"} {
 		if !seenQuals[equalsUID+"->equals"][wantQual] {
 			t.Errorf("App.equals missing expected qualifier %q on equals() calls; got %v", wantQual, seenQuals[equalsUID+"->equals"])
 		}
 	}
-	if seenQuals[hashUID+"->hashCode"][""] || seenQuals[hashUID+"->hashCode"]["this"] {
-		t.Errorf("App.hashCode emitted unqualified/this qualifier for receiver-qualified hashCode(): %v", seenQuals[hashUID+"->hashCode"])
+	if seenQuals[hashUID+"->hashCode"][""] || seenQuals[hashUID+"->hashCode"]["App"] {
+		t.Errorf("App.hashCode emitted unqualified/self-receiver qualifier for receiver-qualified hashCode(): %v", seenQuals[hashUID+"->hashCode"])
+	}
+	for _, wantQual := range []string{"*", "sender", "field"} {
+		if !seenQuals[hashUID+"->hashCode"][wantQual] {
+			t.Errorf("App.hashCode missing expected qualifier %q on hashCode() calls; got %v", wantQual, seenQuals[hashUID+"->hashCode"])
+		}
 	}
 
 	store, _ := indexTempWorktree(t, map[string]string{
@@ -293,50 +298,44 @@ public class App {
 
 func TestExtract13583SwiftChainedBinaryCalls(t *testing.T) {
 	mainSrc := `struct Service {
-    func method() -> Int {
-        return 1
-    }
-    func optMethod() -> Int {
-        return 2
-    }
-    func forceMethod() -> Int {
-        return 3
-    }
+    func method() -> Int { return 1 }
+    func optMethod() -> Int { return 2 }
+    func forceMethod() -> Int { return 3 }
+    func create() -> Int { return Other.self.create() }
 }
 
-func swiftTarget() -> Int {
-    return 10
-}
+func create() -> Int { return 60 }
+func swiftTarget() -> Int { return 10 }
+func fn() -> Int { return 20 }
+func negCall() -> Int { return 30 }
+func swiftParen() -> Int { return 40 }
+func swiftCb(_ v: Int) -> Int { return v }
+func implicitCase() -> Int { return 50 }
+func acceptMode(_ m: Int) -> Int { return m }
+func bitwiseRhs() -> Int { return 1 }
+func bitwiseClosure(_ f: () -> Int) -> Int { return f() }
+func infixRhs() -> Int { return 2 }
+func infixClosure(_ f: () -> Int) -> Int { return f() }
+func eqRhs() -> Int { return 3 }
+func eqClosure(_ f: () -> Int) -> Int { return f() }
+func andRhs() -> Bool { return true }
+func andClosure(_ f: () -> Bool) -> Bool { return f() }
+func rangeRhs() -> Int { return 4 }
+func rangeClosure(_ f: () -> Int) -> Int { return f() }
+func fallbackCall() -> Int { return 5 }
+func fallbackClosure(_ f: () -> Int) -> Int { return f() }
 
-func fn() -> Int {
-    return 20
-}
-
-func negCall() -> Int {
-    return 30
-}
-
-func swiftParen() -> Int {
-    return 40
-}
-
-func swiftCb(_ v: Int) -> Int {
-    return v
-}
-
-func implicitCase() -> Int {
-    return 50
-}
-
-func acceptMode(_ m: Int) -> Int {
-    return m
-}
-
-func runChain(s: Service, opt: Service?, forced: Service?) -> Int {
+func runChain(s: Service, opt: Service?, forced: Service?, a: Int, ok: Bool) -> Int {
     let part = swiftCb(swiftTarget() * fn() - s.method() + (swiftParen()))
-    let optVal = -negCall() + (opt?.optMethod() ?? 0) + forced!.forceMethod()
+    let optVal = -negCall() + (opt?.optMethod() ?? fallbackCall()) + (opt?.optMethod() ?? fallbackClosure { 1 }) + forced!.forceMethod()
+    let bitVal = (a | bitwiseRhs()) + (a | bitwiseClosure { 1 })
+    let infVal = (a +++ infixRhs()) + (a +++ infixClosure { 1 })
+    _ = (a == eqRhs()) && (a == eqClosure { 1 }) && (ok && andRhs()) && (ok && andClosure { true })
+    _ = 0..<rangeRhs()
+    _ = 0..<rangeClosure { 1 }
     _ = acceptMode(.implicitCase())
-    return part + optVal + swiftTarget() + fn() + s.method() + swiftCross()
+    _ = Other.self.create()
+    return part + optVal + bitVal + infVal + swiftTarget() + fn() + s.method() + swiftCross()
 }
 `
 	crossSrc := `func swiftCross() -> Int {
@@ -346,14 +345,23 @@ func runChain(s: Service, opt: Service?, forced: Service?) -> Int {
 
 	ef := extractFileContent("Sources/Main.swift", "hash", "swift", ExtractorTreeSitter, []byte(mainSrc))
 	runUID := "Sources/Main.swift:function:runChain"
+	svcCreateUID := "Sources/Main.swift:method:Service.create"
 
 	type callSig struct {
 		qual   string
 		target string
 	}
 	gotCalls := make(map[callSig]bool)
+	svcCreateCalls := make(map[callSig]bool)
 	for _, r := range ef.RawRefs {
-		if r.EdgeKind != EdgeKindCalls || r.SourceUID != runUID {
+		if r.EdgeKind != EdgeKindCalls {
+			continue
+		}
+		if r.SourceUID == svcCreateUID {
+			svcCreateCalls[callSig{qual: r.Qualifier, target: r.TargetName}] = true
+			continue
+		}
+		if r.SourceUID != runUID {
 			continue
 		}
 		gotCalls[callSig{qual: r.Qualifier, target: r.TargetName}] = true
@@ -372,6 +380,19 @@ func runChain(s: Service, opt: Service?, forced: Service?) -> Int {
 		{qual: "", target: "negCall"},
 		{qual: "opt", target: "optMethod"},
 		{qual: "forced", target: "forceMethod"},
+		{qual: "", target: "bitwiseRhs"},
+		{qual: "", target: "bitwiseClosure"},
+		{qual: "", target: "infixRhs"},
+		{qual: "", target: "infixClosure"},
+		{qual: "", target: "eqRhs"},
+		{qual: "", target: "eqClosure"},
+		{qual: "", target: "andRhs"},
+		{qual: "", target: "andClosure"},
+		{qual: "", target: "rangeRhs"},
+		{qual: "", target: "rangeClosure"},
+		{qual: "", target: "fallbackCall"},
+		{qual: "", target: "fallbackClosure"},
+		{qual: "*", target: "create"},
 	}
 	for _, w := range wantRaw {
 		if !gotCalls[w] {
@@ -381,6 +402,12 @@ func runChain(s: Service, opt: Service?, forced: Service?) -> Int {
 	if gotCalls[callSig{qual: "", target: "implicitCase"}] {
 		t.Errorf("Swift implicit member .implicitCase() must not unwrap to unqualified call")
 	}
+	if gotCalls[callSig{qual: "", target: "create"}] || gotCalls[callSig{qual: "self", target: "create"}] {
+		t.Errorf("Other.self.create() in runChain must stay wildcard-qualified, got %+v", gotCalls)
+	}
+	if !svcCreateCalls[callSig{qual: "*", target: "create"}] || svcCreateCalls[callSig{qual: "Service", target: "create"}] || svcCreateCalls[callSig{qual: "", target: "create"}] {
+		t.Errorf("Other.self.create() in Service.create must emit qualifier \"*\", got %+v", svcCreateCalls)
+	}
 
 	store, _ := indexTempWorktree(t, map[string]string{
 		"Sources/Main.swift":  mainSrc,
@@ -389,13 +416,19 @@ func runChain(s: Service, opt: Service?, forced: Service?) -> Int {
 	calls := dogfoodQueryEdgesByKind(t, store, EdgeKindCalls)
 
 	dogfoodAssertEdge(t, calls, runUID, "Sources/Cross.swift:function:swiftCross", "")
-	dogfoodAssertEdge(t, calls, runUID, "Sources/Main.swift:function:swiftTarget", ResolutionSameFile)
-	dogfoodAssertEdge(t, calls, runUID, "Sources/Main.swift:function:fn", ResolutionSameFile)
-	dogfoodAssertEdge(t, calls, runUID, "Sources/Main.swift:function:swiftParen", ResolutionSameFile)
-	dogfoodAssertEdge(t, calls, runUID, "Sources/Main.swift:function:swiftCb", ResolutionSameFile)
-	dogfoodAssertEdge(t, calls, runUID, "Sources/Main.swift:function:negCall", ResolutionSameFile)
+	for _, fnName := range []string{
+		"swiftTarget", "fn", "swiftParen", "swiftCb", "negCall",
+		"bitwiseRhs", "bitwiseClosure", "infixRhs", "infixClosure",
+		"eqRhs", "eqClosure", "andRhs", "andClosure",
+		"rangeRhs", "rangeClosure", "fallbackCall", "fallbackClosure",
+	} {
+		dogfoodAssertEdge(t, calls, runUID, "Sources/Main.swift:function:"+fnName, ResolutionSameFile)
+	}
 	dogfoodAssertEdge(t, calls, runUID, "Sources/Main.swift:method:Service.method", ResolutionSameFile)
 	dogfoodAssertEdge(t, calls, runUID, "Sources/Main.swift:method:Service.optMethod", ResolutionSameFile)
 	dogfoodAssertEdge(t, calls, runUID, "Sources/Main.swift:method:Service.forceMethod", ResolutionSameFile)
 	dogfoodAssertNoEdge(t, calls, runUID, "Sources/Main.swift:function:implicitCase")
+	dogfoodAssertNoEdge(t, calls, runUID, "Sources/Main.swift:function:create")
+	dogfoodAssertNoEdge(t, calls, svcCreateUID, svcCreateUID)
+	dogfoodAssertNoEdge(t, calls, svcCreateUID, "Sources/Main.swift:function:create")
 }

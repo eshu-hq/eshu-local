@@ -467,13 +467,14 @@ func (e *tsExtractor) extractSwiftCall(n *tree_sitter.Node, className, callerUID
 	}
 	unwrap := func(cur *tree_sitter.Node) *tree_sitter.Node {
 		for cur != nil {
-			switch cur.Kind() {
-			case "additive_expression", "multiplicative_expression", "bitwise_operation", "infix_expression", "range_expression":
+			switch k := cur.Kind(); {
+			case k == "additive_expression" || k == "multiplicative_expression" || k == "bitwise_operation" || k == "infix_expression" || k == "equality_expression" || k == "conjunction_expression":
 				cur = cur.ChildByFieldName("rhs")
-			case "prefix_expression", "postfix_expression":
-				if cur.Kind() == "prefix_expression" && strings.HasPrefix(e.text(cur), ".") {
-					return cur
-				}
+			case k == "range_expression":
+				cur = cur.ChildByFieldName("end")
+			case k == "nil_coalescing_expression":
+				cur = cur.ChildByFieldName("if_nil")
+			case k == "postfix_expression" || (k == "prefix_expression" && !strings.HasPrefix(e.text(cur), ".")):
 				cur = cur.ChildByFieldName("target")
 			default:
 				return cur
@@ -481,20 +482,17 @@ func (e *tsExtractor) extractSwiftCall(n *tree_sitter.Node, className, callerUID
 		}
 		return nil
 	}
-	switch fn := unwrap(n.Child(0)); {
-	case fn == nil:
-	case fn.Kind() == "simple_identifier":
+	if fn := unwrap(n.Child(0)); fn != nil && fn.Kind() == "simple_identifier" {
 		e.addCall(callerUID, className, "", e.text(fn), tsStartLine(fn))
-	case fn.Kind() == "navigation_expression":
-		method := strings.TrimPrefix(strings.TrimSpace(e.text(fn.ChildByFieldName("suffix"))), ".")
+	} else if fn != nil && fn.Kind() == "navigation_expression" {
 		qual := "*"
-		switch recv := unwrap(fn.ChildByFieldName("target")); {
-		case recv == nil:
-		case recv.Kind() == "navigation_expression":
-			qual = strings.TrimPrefix(strings.TrimSpace(e.text(recv.ChildByFieldName("suffix"))), ".")
-		case recv.Kind() == "simple_identifier", recv.Kind() == "self_expression", recv.Kind() == "super_expression":
+		if recv := unwrap(fn.ChildByFieldName("target")); recv != nil && recv.Kind() == "navigation_expression" {
+			if s := strings.TrimPrefix(strings.TrimSpace(e.text(recv.ChildByFieldName("suffix"))), "."); s != "" && !isSelfReceiverQualifier(s) {
+				qual = s
+			}
+		} else if recv != nil && (recv.Kind() == "simple_identifier" || recv.Kind() == "self_expression" || recv.Kind() == "super_expression") {
 			qual = strings.TrimRight(strings.TrimSpace(e.text(recv)), "?!")
 		}
-		e.addCall(callerUID, className, qual, method, tsStartLine(fn))
+		e.addCall(callerUID, className, qual, strings.TrimPrefix(strings.TrimSpace(e.text(fn.ChildByFieldName("suffix"))), "."), tsStartLine(fn))
 	}
 }

@@ -38,6 +38,7 @@ func (e *tsExtractor) walkPython(n *tree_sitter.Node, className, callerUID, encl
 			e.addInherits(uid, e.text(supers), tsStartLine(supers))
 		}
 		if body := n.ChildByFieldName("body"); body != nil {
+			// Reset enclosingScope to name so class/method UIDs stay unscoped by outer defs.
 			e.walkPython(body, name, "", name, "")
 		}
 		return
