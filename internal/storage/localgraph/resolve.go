@@ -247,6 +247,9 @@ func resolveMethodOnUnknownReceiver(
 	excludeSourceUID string,
 	cands []candidateNode,
 ) (candidateNode, string, bool) {
+	if len(cands) > 0 && meta.Language == "rust" && isRustStdlibMethodName(cands[0].Name) {
+		return candidateNode{}, "", false
+	}
 	var methods []candidateNode
 	for _, c := range cands {
 		if c.Kind == "method" {
@@ -257,10 +260,24 @@ func resolveMethodOnUnknownReceiver(
 	var method string
 	var ok bool
 	if len(methods) == 0 {
+		// An attribute call on an unknown, non-import receiver in an
+		// explicit-receiver language is a method call, so it must never
+		// bind to a top-level free function by name alone (#13582).
+		// Imported module calls already resolved via import_binding.
+		// Rust keeps a unique same-file target for inline modules
+		// (`inline_mod::helper()`), where the qualifier is a module.
 		if meta.Extractor == ExtractorGoAST {
 			return candidateNode{}, "", false
 		}
-		target, method, ok = resolveTiered(meta, cands, false)
+		if isExplicitReceiverLanguage(meta.Language) {
+			if meta.Language == "rust" {
+				if sameFile := filterByPath(cands, meta.Path); len(sameFile) == 1 {
+					target, method, ok = sameFile[0], ResolutionSameFile, true
+				}
+			}
+		} else {
+			target, method, ok = resolveTiered(meta, cands, false)
+		}
 	} else {
 		target, method, ok = resolveTiered(meta, methods, false)
 	}

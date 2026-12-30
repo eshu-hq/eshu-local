@@ -150,6 +150,9 @@ func (e *tsExtractor) extractPyCall(n *tree_sitter.Node, className, callerUID st
 			} else if obj.Kind() == "attribute" {
 				qual = e.text(obj.ChildByFieldName("attribute"))
 			}
+			if qual == "" {
+				qual = "*"
+			}
 		}
 		e.addCall(callerUID, className, qual, e.text(attr), line)
 	}

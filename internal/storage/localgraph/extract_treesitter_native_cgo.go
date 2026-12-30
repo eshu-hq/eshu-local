@@ -43,8 +43,9 @@ func (e *tsExtractor) walkCCPP(n *tree_sitter.Node, className, callerUID string)
 		return
 	case "call_expression":
 		e.extractCCPPCall(n, className, callerUID)
+	case "argument_list", "initializer_list":
+		e.extractCFnPtrRefs(n, callerUID)
 	}
-
 	for i := uint(0); i < n.ChildCount(); i++ {
 		e.walkCCPP(n.Child(i), className, callerUID)
 	}
@@ -133,11 +134,8 @@ func (e *tsExtractor) extractCCPPDeclName(n *tree_sitter.Node) string {
 }
 
 func (e *tsExtractor) extractCCPPCall(n *tree_sitter.Node, className, callerUID string) {
-	if callerUID == "" {
-		return
-	}
 	fn := n.ChildByFieldName("function")
-	if fn == nil {
+	if callerUID == "" || fn == nil {
 		return
 	}
 	line := tsStartLine(n)
@@ -145,13 +143,29 @@ func (e *tsExtractor) extractCCPPCall(n *tree_sitter.Node, className, callerUID 
 	case "identifier":
 		e.addCall(callerUID, className, "", e.text(fn), line)
 	case "field_expression":
-		field := e.text(fn.ChildByFieldName("field"))
-		arg := e.text(fn.ChildByFieldName("argument"))
-		e.addCall(callerUID, className, arg, field, line)
+		e.addCall(callerUID, className, e.text(fn.ChildByFieldName("argument")), e.text(fn.ChildByFieldName("field")), line)
 	case "qualified_identifier":
-		scope := rustBaseTypeName(e.text(fn.ChildByFieldName("scope")))
-		name := e.text(fn.ChildByFieldName("name"))
-		e.addCall(callerUID, className, scope, name, line)
+		e.addCall(callerUID, className, rustBaseTypeName(e.text(fn.ChildByFieldName("scope"))), e.text(fn.ChildByFieldName("name")), line)
+	}
+}
+
+// extractCFnPtrRefs emits REFERENCES for bare C identifiers used as values.
+func (e *tsExtractor) extractCFnPtrRefs(n *tree_sitter.Node, callerUID string) {
+	if n == nil || e.out.Language != "c" {
+		return
+	}
+	if callerUID == "" {
+		callerUID = fileModuleUID(e.out.Path)
+	}
+	switch n.Kind() {
+	case "identifier":
+		if name := e.text(n); isCFnPtrRefName(name) {
+			e.addReference(callerUID, "", name, tsStartLine(n))
+		}
+	case "argument_list", "initializer_list", "initializer_pair", "pointer_expression", "parenthesized_expression":
+		for i := uint(0); i < n.ChildCount(); i++ {
+			e.extractCFnPtrRefs(n.Child(i), callerUID)
+		}
 	}
 }
 

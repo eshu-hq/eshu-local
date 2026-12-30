@@ -253,6 +253,9 @@ func collectPrecedingDecorators(rawLines []string, idx int) string {
 }
 
 func scanBodyCalls(out *extractedFile, cleanLines []string, node extractedNode) {
+	if out.Language == "c" {
+		appendCFnPtrRefs(out, cleanLines, node)
+	}
 	startIdx, endIdx := max(0, node.StartLine-1), min(len(cleanLines), node.EndLine)
 	for i := startIdx; i < endIdx; i++ {
 		line := cleanLines[i]
