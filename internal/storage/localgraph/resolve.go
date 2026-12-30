@@ -3,57 +3,10 @@
 
 package localgraph
 
-import "strings"
-
-type candidateNode struct {
-	UID        string
-	Path       string
-	Name       string
-	Kind       string
-	Language   string
-	Exported   bool
-	Signature  string
-	Receiver   string
-	ModulePath string
-}
-
-type fileResolveMeta struct {
-	Path       string
-	Language   string
-	Extractor  string
-	ModulePath string
-}
-
-type indexedFileEntry struct {
-	Path       string
-	ModulePath string
-	Language   string
-}
-
-type lexImportCacheKey struct {
-	Language string
-	NormImp  string
-}
-
-type resolvedEdge struct {
-	SourceUID        string
-	TargetUID        string
-	EdgeKind         string
-	SourcePath       string
-	Line             int
-	ResolutionMethod string
-}
-
-type resolveContext struct {
-	candidatesByName map[string][]candidateNode
-	indexedModules   map[string]map[string]struct{} // modulePath -> language set
-	indexedFiles     map[string]indexedFileEntry    // relPath -> {Path, ModulePath, Language}
-	filesNoExt       map[string][]indexedFileEntry  // relPath without ext -> file entries
-	modBySuffix      map[string][]string            // suffix -> unique matching indexed modules
-	fileModBySuffix  map[string][]indexedFileEntry  // file no-ext suffix -> matching file entries
-	goImportCache    map[string]string              // impPath -> matched module ("" = miss)
-	lexImportCache   map[lexImportCacheKey]string   // (srcLang, normImp) -> matched module ("" = miss)
-}
+import (
+	"slices"
+	"strings"
+)
 
 func resolveFileRawRefs(
 	meta fileResolveMeta,
@@ -121,39 +74,43 @@ func resolveSingleRef(
 		filterCandidatesByLanguage(rctx.candidatesByName[ref.TargetName], meta.Language),
 		ref.EdgeKind, meta.Language,
 	)
-	if len(cands) == 0 {
-		return resolvedEdge{}, false
-	}
 
 	var target candidateNode
 	var method string
 	var ok bool
 
-	switch {
-	case ref.Qualifier == "*":
-		target, method, ok = resolveMethodOnUnknownReceiver(meta, ref.SourceUID, false, cands)
-	case meta.Language == "rust" && strings.HasSuffix(ref.Qualifier, "::"):
-		if sameFile := filterByPath(filterOutMethods(cands), meta.Path); len(sameFile) == 1 {
-			target, method, ok = sameFile[0], ResolutionSameFile, true
-		}
-	case ref.Qualifier != "":
-		if alias, recv, hasDot := splitImportReceiverQualifier(ref); hasDot {
-			if impPaths, isImp := fileImports[alias]; isImp {
-				target, method, ok = resolveByImportBinding(meta, cands, impPaths, true, rctx, recv)
-				break
+	if len(cands) > 0 {
+		switch {
+		case ref.Qualifier == "*":
+			target, method, ok = resolveMethodOnUnknownReceiver(meta, ref.SourceUID, false, cands)
+		case meta.Language == "rust" && strings.HasSuffix(ref.Qualifier, "::"):
+			if sameFile := filterByPath(filterOutMethods(cands), meta.Path); len(sameFile) == 1 {
+				target, method, ok = sameFile[0], ResolutionSameFile, true
 			}
-		}
-		if impPaths, isImp := fileImports[ref.Qualifier]; isImp {
-			recvFilter := ""
-			if ref.TargetName == "constructor" {
-				recvFilter = ref.Qualifier
+		case ref.Qualifier != "":
+			if alias, recv, hasDot := splitImportReceiverQualifier(ref); hasDot {
+				if impPaths, isImp := fileImports[alias]; isImp {
+					target, method, ok = resolveByImportBinding(meta, cands, impPaths, true, rctx, recv)
+					break
+				}
 			}
-			target, method, ok = resolveByImportBinding(meta, cands, impPaths, true, rctx, recvFilter)
-		} else {
-			target, method, ok = resolveQualifiedMember(meta, ref.SourceUID, ref.Qualifier, cands, rctx)
+			if impPaths, isImp := fileImports[ref.Qualifier]; isImp {
+				recvFilter := ""
+				if ref.TargetName == "constructor" {
+					recvFilter = ref.Qualifier
+				}
+				target, method, ok = resolveByImportBinding(meta, cands, impPaths, true, rctx, recvFilter)
+			} else if meta.Language == "rust" && ref.Qualifier == "super" {
+				target, method, ok = resolveByImportBinding(meta, filterOutMethods(cands), []string{"super"}, true, rctx, "")
+			} else {
+				target, method, ok = resolveQualifiedMember(meta, ref.SourceUID, ref.Qualifier, cands, rctx)
+			}
+		default:
+			target, method, ok = resolveUnqualified(meta, ref, cands, fileImports, rctx)
 		}
-	default:
-		target, method, ok = resolveUnqualified(meta, ref, cands, fileImports, rctx)
+	}
+	if !ok && len(rctx.barrelReexports) > 0 && isJSTSLanguage(meta.Language) {
+		target, method, ok = resolveBarrelAliasedRef(meta, ref, fileImports, rctx)
 	}
 	if !ok {
 		return resolvedEdge{}, false
@@ -183,6 +140,126 @@ func splitImportReceiverQualifier(ref extractedRawRef) (string, string, bool) {
 		return "", "", false
 	}
 	return alias, recv, true
+}
+
+func barrelWantName(c candidateNode) string {
+	if c.Kind == "method" && c.Name == "constructor" {
+		return c.Receiver
+	}
+	return c.Name
+}
+
+func barrelHasLocalExport(rctx resolveContext, bf, name string) bool {
+	return slices.ContainsFunc(rctx.candidatesByName[name], func(c candidateNode) bool {
+		return c.Path == bf && c.Exported
+	})
+}
+
+func hopMatchesCandidate(hop barrelHopTarget, c candidateNode, rctx resolveContext) bool {
+	if len(rctx.barrelReexports[hop.directPath]) > 0 {
+		return barrelLocalExportMatches(c, hop.directPath, rctx)
+	}
+	return c.Path == hop.directPath
+}
+
+func chaseBarrelTargets(meta fileResolveMeta, impPath, want string, rctx resolveContext) []barrelHopTarget {
+	if len(rctx.barrelReexports) == 0 || !strings.HasPrefix(impPath, ".") || want == "" {
+		return nil
+	}
+	cacheKey := meta.Path + "\x00" + impPath + "\x00" + want
+	if cached, ok := rctx.barrelHopCache[cacheKey]; ok {
+		return cached
+	}
+	out, visited := []barrelHopTarget(nil), make(map[string]int)
+	var walk func(curMeta fileResolveMeta, curImp, curWant string, depth int)
+	walk = func(curMeta fileResolveMeta, curImp, curWant string, depth int) {
+		if depth <= 0 {
+			return
+		}
+		for _, bf := range resolveJSTSImportFiles(curMeta, curImp, rctx) {
+			key, rows := bf+"\x00"+curWant, rctx.barrelReexports[bf]
+			if visited[key] >= depth || len(rows) == 0 {
+				continue
+			}
+			visited[key] = depth
+			var matched, stars []barrelReexport
+			for _, re := range rows {
+				switch re.exportedName {
+				case curWant:
+					matched = append(matched, re)
+				case "*":
+					stars = append(stars, re)
+				}
+			}
+			if len(matched) == 0 && !barrelHasLocalExport(rctx, bf, curWant) {
+				matched = stars
+			}
+			bMeta := fileResolveMeta{Path: bf, Language: curMeta.Language, Extractor: curMeta.Extractor, ModulePath: relativeModulePath(bf)}
+			for _, re := range matched {
+				if !strings.HasPrefix(re.target, ".") {
+					continue
+				}
+				nextWant := re.origName
+				if nextWant == "*" || nextWant == "default" {
+					nextWant = curWant
+				}
+				nextFiles := resolveJSTSImportFiles(bMeta, re.target, rctx)
+				hasNextBarrel := false
+				for _, nf := range nextFiles {
+					if len(rctx.barrelReexports[nf]) > 0 {
+						hasNextBarrel = true
+					}
+					out = append(out, barrelHopTarget{symName: nextWant, directPath: nf})
+				}
+				if hasNextBarrel {
+					walk(bMeta, re.target, nextWant, depth-1)
+				}
+			}
+		}
+	}
+	walk(meta, impPath, want, maxBarrelHopDepth)
+	if rctx.barrelHopCache != nil {
+		rctx.barrelHopCache[cacheKey] = out
+	}
+	return out
+}
+
+func resolveBarrelAliasedRef(meta fileResolveMeta, ref extractedRawRef, fileImports map[string][]string, rctx resolveContext) (candidateNode, string, bool) {
+	isCtor := ref.TargetName == "constructor"
+	impPaths, exportedName := fileImports[ref.TargetName], ref.TargetName
+	if isCtor {
+		impPaths, exportedName = fileImports[ref.Qualifier], ref.Qualifier
+		if alias, recv, hasDot := splitImportReceiverQualifier(ref); hasDot {
+			impPaths, exportedName = fileImports[alias], recv
+		}
+	} else if ref.Qualifier != "" {
+		impPaths = fileImports[ref.Qualifier]
+	}
+	if len(impPaths) == 0 || exportedName == "" {
+		return candidateNode{}, "", false
+	}
+	matched, seen := []candidateNode(nil), make(map[string]bool)
+	for _, impPath := range impPaths {
+		for _, hop := range chaseBarrelTargets(meta, impPath, exportedName, rctx) {
+			if hop.symName == "" || hop.symName == exportedName {
+				continue
+			}
+			lookup := hop.symName
+			if isCtor {
+				lookup = "constructor"
+			}
+			for _, c := range filterCandidatesForEdgeKind(filterCandidatesByLanguage(rctx.candidatesByName[lookup], meta.Language), ref.EdgeKind, meta.Language) {
+				if (!isCtor || c.Receiver == hop.symName) && !seen[c.UID] && hopMatchesCandidate(hop, c, rctx) {
+					seen[c.UID] = true
+					matched = append(matched, c)
+				}
+			}
+		}
+	}
+	if len(matched) == 1 {
+		return matched[0], ResolutionImportBinding, true
+	}
+	return candidateNode{}, "", false
 }
 
 func isSelfReceiverQualifier(qualifier string) bool {
@@ -218,6 +295,11 @@ func resolveByImportBinding(
 	}
 	if len(matched) == 1 {
 		return matched[0], ResolutionImportBinding, true
+	}
+	if len(matched) > 1 && meta.Language == "rust" {
+		if target, ok := rustPreferredModuleRoot(matched); ok {
+			return target, ResolutionImportBinding, true
+		}
 	}
 	return candidateNode{}, "", false
 }

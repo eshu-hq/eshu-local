@@ -3,7 +3,11 @@
 
 package localgraph
 
-import "strings"
+import (
+	"path"
+	"slices"
+	"strings"
+)
 
 func languagesCompatible(srcLang, dstLang string) bool {
 	if srcLang == "" || dstLang == "" {
@@ -435,4 +439,58 @@ func filterCandidatesForEdgeKind(cands []candidateNode, edgeKind, srcLang string
 	default:
 		return cands
 	}
+}
+
+func isExplicitJSTSDirImport(imp string) bool {
+	return imp == "." || imp == ".." || strings.HasSuffix(imp, "/") || strings.HasSuffix(imp, "/.") || strings.HasSuffix(imp, "/..")
+}
+
+func rustOwnedModuleDir(c candidateNode) string {
+	if isRustDirModuleFile(c.Path) {
+		return c.ModulePath
+	}
+	return strings.TrimSuffix(c.Path, path.Ext(c.Path))
+}
+
+func isRustNonRelativeVisible(meta fileResolveMeta, c candidateNode) bool {
+	if meta.Language != "rust" || c.Exported || c.Path == meta.Path {
+		return true
+	}
+	dir := rustOwnedModuleDir(c)
+	return dir != "" && dir != "." && (strings.HasPrefix(meta.ModulePath, dir+"/") || (meta.ModulePath == dir && !isRustDirModuleFile(meta.Path)))
+}
+
+// rustPreferredModuleRoot picks a unique module root (foo.rs or foo/mod.rs)
+// whose owned directory contains every other matched candidate.
+func rustPreferredModuleRoot(matched []candidateNode) (candidateNode, bool) {
+	hasExported := slices.ContainsFunc(matched, func(c candidateNode) bool { return c.Exported })
+	var winner candidateNode
+	found := false
+	for _, p := range matched {
+		if hasExported && !p.Exported {
+			continue
+		}
+		ownedDir := rustOwnedModuleDir(p)
+		if ownedDir == "" || ownedDir == "." {
+			continue
+		}
+		dominatesAll := true
+		for _, other := range matched {
+			if other.UID == p.UID {
+				continue
+			}
+			if other.Path == p.Path || (other.ModulePath != ownedDir && !strings.HasPrefix(other.ModulePath, ownedDir+"/")) {
+				dominatesAll = false
+				break
+			}
+		}
+		if dominatesAll {
+			if found {
+				return candidateNode{}, false
+			}
+			winner = p
+			found = true
+		}
+	}
+	return winner, found
 }

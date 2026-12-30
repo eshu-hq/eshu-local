@@ -387,3 +387,92 @@ func BenchmarkFullIndexPyRustC150(b *testing.B) {
 		_ = store.Close()
 	}
 }
+
+func generateSyntheticJSTSBarrelRepo(tb testing.TB, numModules, leavesPerMod int) string {
+	tb.Helper()
+	root := tb.TempDir()
+
+	for m := 0; m < numModules; m++ {
+		modDir := filepath.Join(root, "src", fmt.Sprintf("mod%02d", m))
+		if err := os.MkdirAll(modDir, 0o755); err != nil {
+			tb.Fatalf("mkdir %q: %v", modDir, err)
+		}
+		var barrelBuf bytes.Buffer
+		var consumerImp, consumerBody bytes.Buffer
+		for l := 0; l < leavesPerMod; l++ {
+			leafSrc := fmt.Sprintf(`export function compute_%02d_%02d(v: number): number {
+  return v + %d;
+}
+export class Service_%02d_%02d {
+  constructor(public v: number) {}
+}
+`, m, l, l+1, m, l)
+			leafPath := filepath.Join(modDir, fmt.Sprintf("leaf_%02d.ts", l))
+			if err := os.WriteFile(leafPath, []byte(leafSrc), 0o644); err != nil {
+				tb.Fatalf("write %q: %v", leafPath, err)
+			}
+			switch l % 3 {
+			case 0:
+				fmt.Fprintf(&barrelBuf, "export { compute_%02d_%02d, Service_%02d_%02d } from './leaf_%02d';\n", m, l, m, l, l)
+				fmt.Fprintf(&consumerImp, "import { compute_%02d_%02d, Service_%02d_%02d } from './index';\n", m, l, m, l)
+				fmt.Fprintf(&consumerBody, "  const s%02d = new Service_%02d_%02d(compute_%02d_%02d(1));\n", l, m, l, m, l)
+			case 1:
+				fmt.Fprintf(&barrelBuf, "export { compute_%02d_%02d as aliasCompute_%02d_%02d } from './leaf_%02d';\n", m, l, m, l, l)
+				fmt.Fprintf(&consumerImp, "import { aliasCompute_%02d_%02d } from './index';\n", m, l)
+				fmt.Fprintf(&consumerBody, "  const h%02d = { handler: aliasCompute_%02d_%02d };\n", l, m, l)
+			default:
+				fmt.Fprintf(&barrelBuf, "export * from './leaf_%02d';\n", l)
+				fmt.Fprintf(&consumerImp, "import { compute_%02d_%02d } from './index';\n", m, l)
+				fmt.Fprintf(&consumerBody, "  const v%02d = compute_%02d_%02d(2);\n", l, m, l)
+			}
+		}
+		if m > 0 {
+			fmt.Fprintf(&consumerImp, "import { compute_%02d_00 } from '../mod%02d/index';\n", m-1, m-1)
+			fmt.Fprintf(&consumerBody, "  const prev = compute_%02d_00(3);\n", m-1)
+		}
+		if err := os.WriteFile(filepath.Join(modDir, "index.ts"), barrelBuf.Bytes(), 0o644); err != nil {
+			tb.Fatalf("write barrel: %v", err)
+		}
+		consumerSrc := fmt.Sprintf("%sexport function runMod_%02d() {\n%s  return true;\n}\n", consumerImp.String(), m, consumerBody.String())
+		if err := os.WriteFile(filepath.Join(modDir, "consumer.ts"), []byte(consumerSrc), 0o644); err != nil {
+			tb.Fatalf("write consumer: %v", err)
+		}
+	}
+	return root
+}
+
+func BenchmarkIncrementalIndexJSTSBarrel500(b *testing.B) {
+	ctx := context.Background()
+	// 25 modules * (18 leaves + 1 barrel + 1 consumer) = 500 TS files.
+	repoDir := generateSyntheticJSTSBarrelRepo(b, 25, 18)
+	store, err := Open(ctx, filepath.Join(b.TempDir(), "bench_jsts_barrel_500.sqlite"))
+	if err != nil {
+		b.Fatalf("Open: %v", err)
+	}
+	defer func() { _ = store.Close() }()
+
+	coldStats, err := store.IndexWorktree(ctx, IndexOptions{WorktreeRoot: repoDir})
+	if err != nil {
+		b.Fatalf("cold IndexWorktree: %v", err)
+	}
+	if coldStats.FilesIndexed != 500 {
+		b.Fatalf("expected 500 files indexed, got %d", coldStats.FilesIndexed)
+	}
+
+	target := filepath.Join(repoDir, "src", "mod12", "leaf_05.ts")
+	baseSrc, err := os.ReadFile(target)
+	if err != nil {
+		b.Fatalf("read target: %v", err)
+	}
+
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		src := fmt.Sprintf("%s\n// edit %d\n", string(baseSrc), i)
+		if err := os.WriteFile(target, []byte(src), 0o644); err != nil {
+			b.Fatalf("write target: %v", err)
+		}
+		if _, err := store.IndexWorktree(ctx, IndexOptions{WorktreeRoot: repoDir}); err != nil {
+			b.Fatalf("incremental IndexWorktree: %v", err)
+		}
+	}
+}

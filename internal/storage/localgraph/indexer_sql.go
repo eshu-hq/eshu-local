@@ -5,15 +5,11 @@ package localgraph
 
 import (
 	"context"
-	"crypto/sha256"
 	"database/sql"
-	"encoding/hex"
 	"fmt"
-	"io"
-	"os"
+	"path"
 	"sort"
 	"strings"
-	"sync"
 )
 
 func loadFileResolveMeta(
@@ -119,12 +115,28 @@ func queryRawRefsChunk(
 			if r.Qualifier != "" && strings.Contains(r.SourceUID, ":function:"+r.Qualifier+".") {
 				targetNames[r.Qualifier] = struct{}{}
 			}
+			if _, recv, hasDot := splitImportReceiverQualifier(r); hasDot {
+				targetNames[recv] = struct{}{}
+			} else if r.TargetName == "constructor" && r.Qualifier != "" && r.Qualifier != "*" {
+				targetNames[r.Qualifier] = struct{}{}
+			}
 		}
 	}
 	if err := rows.Err(); err != nil {
 		return fmt.Errorf("iterate raw_refs: %w", err)
 	}
 	return nil
+}
+
+func hasAnyJSTSLanguage(indexedModules map[string]map[string]struct{}) bool {
+	for _, langs := range indexedModules {
+		for lang := range langs {
+			if isJSTSLanguage(lang) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func loadBaseResolveContext(
@@ -139,8 +151,95 @@ func loadBaseResolveContext(
 	if err := loadIndexedFilesAndModules(ctx, tx, worktreeID, rctx.indexedFiles, rctx.indexedModules); err != nil {
 		return resolveContext{}, err
 	}
+	if hasAnyJSTSLanguage(rctx.indexedModules) {
+		barrelReexports, err := loadBarrelReexports(ctx, tx, worktreeID)
+		if err != nil {
+			return resolveContext{}, err
+		}
+		rctx.barrelReexports = barrelReexports
+	}
 	initResolveIndexes(&rctx)
 	return rctx, nil
+}
+
+func initResolveIndexes(rctx *resolveContext) {
+	rctx.filesNoExt = make(map[string][]indexedFileEntry, len(rctx.indexedFiles))
+	rctx.modBySuffix = make(map[string][]string, len(rctx.indexedModules)*2)
+	rctx.fileModBySuffix = make(map[string][]indexedFileEntry, len(rctx.indexedFiles)*2)
+	rctx.goImportCache = make(map[string]string, 256)
+	rctx.lexImportCache = make(map[lexImportCacheKey]string, 256)
+	rctx.barrelHopCache = make(map[string][]barrelHopTarget, 256)
+
+	for mod := range rctx.indexedModules {
+		if mod == "." || mod == "" {
+			continue
+		}
+		for _, suf := range pathSuffixes(mod) {
+			rctx.modBySuffix[suf] = appendUniqueString(rctx.modBySuffix[suf], mod)
+		}
+	}
+	for relPath, entry := range rctx.indexedFiles {
+		noExt := strings.TrimSuffix(relPath, path.Ext(relPath))
+		rctx.filesNoExt[noExt] = append(rctx.filesNoExt[noExt], entry)
+		for _, suf := range pathSuffixes(noExt) {
+			rctx.fileModBySuffix[suf] = append(rctx.fileModBySuffix[suf], entry)
+		}
+	}
+}
+
+func pathSuffixes(p string) []string {
+	if p == "" {
+		return nil
+	}
+	out := []string{p}
+	for i := 0; i < len(p); i++ {
+		if p[i] == '/' && i+1 < len(p) {
+			out = append(out, p[i+1:])
+		}
+	}
+	return out
+}
+
+func loadBarrelReexports(ctx context.Context, tx *sql.Tx, worktreeID string) (map[string][]barrelReexport, error) {
+	rows, err := tx.QueryContext(ctx,
+		`SELECT source_path, target_name, qualifier FROM raw_refs
+		 WHERE worktree_id = ? AND edge_kind = ? AND qualifier >= 'reexport:' AND qualifier < 'reexport;'
+		 ORDER BY source_path ASC, line ASC`,
+		worktreeID, EdgeKindImports,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("query barrel reexports: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	out := make(map[string][]barrelReexport)
+	for rows.Next() {
+		var srcPath, targetName, qualifier string
+		if scanErr := rows.Scan(&srcPath, &targetName, &qualifier); scanErr != nil {
+			return nil, fmt.Errorf("scan barrel reexport: %w", scanErr)
+		}
+		if re, ok := parseBarrelReexport(targetName, qualifier); ok {
+			out[srcPath] = append(out[srcPath], re)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate barrel reexports: %w", err)
+	}
+	return out, nil
+}
+
+func parseBarrelReexport(target, qualifier string) (barrelReexport, bool) {
+	spec, ok := strings.CutPrefix(qualifier, "reexport:")
+	if !ok || target == "" || spec == "" {
+		return barrelReexport{}, false
+	}
+	if spec == "*" {
+		return barrelReexport{target: target, exportedName: "*", origName: "*"}, true
+	}
+	exp, orig, hasEq := strings.Cut(spec, "=")
+	if !hasEq || exp == "" || orig == "" {
+		return barrelReexport{}, false
+	}
+	return barrelReexport{target: target, exportedName: exp, origName: orig}, true
 }
 
 func loadCandidatesForNames(
@@ -276,63 +375,6 @@ func chunkStrings(items []string, size int) [][]string {
 	return chunks
 }
 
-func hashFilesParallel(
-	ctx context.Context,
-	discovered []discoveredFile,
-	indices []int,
-	workers int,
-) []error {
-	errs := make([]error, len(indices))
-	if workers > len(indices) {
-		workers = len(indices)
-	}
-	jobs := make(chan int, len(indices))
-	for pos := range indices {
-		jobs <- pos
-	}
-	close(jobs)
-
-	var wg sync.WaitGroup
-	for w := 0; w < workers; w++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for pos := range jobs {
-				if ctx.Err() != nil {
-					errs[pos] = ctx.Err()
-					return
-				}
-				idx := indices[pos]
-				h, hErr := hashFileSHA256(discovered[idx].AbsPath)
-				if hErr != nil {
-					errs[pos] = hErr
-					continue
-				}
-				discovered[idx].ContentHash = h
-			}
-		}()
-	}
-	wg.Wait()
-	return errs
-}
-
-func hashFileSHA256(absPath string) (string, error) {
-	// #nosec G304 -- absPath is discovered by walking the configured worktreeRoot.
-	f, err := os.Open(absPath)
-	if err != nil {
-		return "", fmt.Errorf("open %q: %w", absPath, err)
-	}
-	defer func() {
-		_ = f.Close()
-	}()
-
-	h := sha256.New()
-	if _, err := io.Copy(h, f); err != nil {
-		return "", fmt.Errorf("hash %q: %w", absPath, err)
-	}
-	return hex.EncodeToString(h.Sum(nil)), nil
-}
-
 func buildInQuery(format, firstArg string, items []string) (string, []any) {
 	placeholders := strings.Repeat("?,", len(items))
 	placeholders = strings.TrimSuffix(placeholders, ",")
@@ -410,6 +452,34 @@ func sortedMapKeys(m map[string]struct{}) []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+func findAffectedCallerPaths(ctx context.Context, tx *sql.Tx, worktreeID string, changedPaths, deletedPaths []string, affectedNamesSet map[string]struct{}, changedModules []string) ([]string, error) {
+	callerSet := make(map[string]struct{}, len(changedPaths))
+	hasJSTS := false
+	for _, p := range changedPaths {
+		callerSet[p] = struct{}{}
+		if _, _, ok := stripJSTSSourceExt(p); ok {
+			hasJSTS = true
+		}
+	}
+	for _, p := range deletedPaths {
+		if _, _, ok := stripJSTSSourceExt(p); ok {
+			hasJSTS = true
+		}
+	}
+	for _, chunk := range chunkStrings(sortedMapKeys(affectedNamesSet), sqlInChunkSize) {
+		query, args := buildInQuery(`SELECT DISTINCT source_path FROM raw_refs WHERE worktree_id = ? AND target_name IN (%s)`, worktreeID, chunk)
+		if err := scanStringsIntoSet(ctx, tx, query, args, callerSet); err != nil {
+			return nil, err
+		}
+	}
+	if len(changedModules) > 0 || hasJSTS {
+		if err := expandImportAffectedCallers(ctx, tx, worktreeID, changedPaths, deletedPaths, changedModules, callerSet); err != nil {
+			return nil, err
+		}
+	}
+	return sortedMapKeys(callerSet), nil
 }
 
 func boolToInt(v bool) int {

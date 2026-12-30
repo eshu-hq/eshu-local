@@ -207,8 +207,6 @@ func (e *tsExtractor) extractJSTSJSXExpression(n *tree_sitter.Node, receiver, ca
 			}
 		case "member_expression":
 			e.addJSTSMemberRef(expr, receiver, effectiveCaller)
-		case "object":
-			e.extractJSTSObjectValueRefs(expr, receiver, effectiveCaller)
 		}
 	}
 }
