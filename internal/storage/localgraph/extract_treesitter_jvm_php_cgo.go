@@ -33,8 +33,18 @@ func (e *tsExtractor) walkJava(n *tree_sitter.Node, className, callerUID string)
 		if callerUID != "" {
 			name := e.text(n.ChildByFieldName("name"))
 			qual := ""
-			if obj := n.ChildByFieldName("object"); obj != nil && (obj.Kind() == "identifier" || obj.Kind() == "this" || obj.Kind() == "super") {
-				qual = e.text(obj)
+			if obj := n.ChildByFieldName("object"); obj != nil {
+				switch obj.Kind() {
+				case "identifier", "this", "super":
+					qual = e.text(obj)
+				case "field_access":
+					qual = strings.TrimSpace(e.text(obj.ChildByFieldName("field")))
+					if qual == "" || isSelfReceiverQualifier(qual) {
+						qual = "*"
+					}
+				default:
+					qual = "*"
+				}
 			}
 			e.addCall(callerUID, className, qual, name, tsStartLine(n))
 		}

@@ -728,7 +728,7 @@ def dead_python_fn():
 	dogfoodAssertFileMeta(t, files, "core/cache/store.py", "python", ExtractorTreeSitter)
 	dogfoodAssertFileMeta(t, files, "core/service.py", "python", ExtractorTreeSitter)
 
-	innerNode := dogfoodQueryNode(t, store, "core/service.py:function:inner_closure")
+	innerNode := dogfoodQueryNode(t, store, "core/service.py:function:Service.execute.inner_closure")
 	if innerNode.Exported || innerNode.Receiver != "" || innerNode.Kind != "function" {
 		t.Errorf("method-nested def inner_closure = {kind:%q recv:%q exported:%t}, want function/\"\"/false",
 			innerNode.Kind, innerNode.Receiver, innerNode.Exported)
@@ -737,7 +737,7 @@ def dead_python_fn():
 	calls := dogfoodQueryEdgesByKind(t, store, EdgeKindCalls)
 	dogfoodAssertEdge(t, calls, "core/service.py:method:Service.execute", "core/service.py:method:Service.guard", ResolutionSameFile)
 	dogfoodAssertEdge(t, calls, "core/service.py:method:Service.execute", "core/cache/store.py:method:Cache.set", "")
-	dogfoodAssertEdge(t, calls, "core/service.py:function:inner_closure", "core/service.py:method:Service.helper", ResolutionSameFile)
+	dogfoodAssertEdge(t, calls, "core/service.py:function:Service.execute.inner_closure", "core/service.py:method:Service.helper", ResolutionSameFile)
 	dogfoodAssertEdge(t, calls, "entry/main.py:function:run_entry", "core/service.py:method:Service.execute", "")
 
 	report := dogfoodEvalDeadCode(t, store, repoDir, exactdeadcode.Options{ScopePrefix: "core/"})

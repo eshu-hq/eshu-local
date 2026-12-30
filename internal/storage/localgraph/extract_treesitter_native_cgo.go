@@ -465,20 +465,34 @@ func (e *tsExtractor) extractSwiftCall(n *tree_sitter.Node, className, callerUID
 	if callerUID == "" || n.ChildCount() == 0 {
 		return
 	}
-	fn := n.Child(0)
-	if fn == nil {
-		return
-	}
-	line := tsStartLine(n)
-	switch fn.Kind() {
-	case "simple_identifier":
-		e.addCall(callerUID, className, "", e.text(fn), line)
-	case "navigation_expression":
-		parts := strings.Split(e.text(fn), ".")
-		if len(parts) >= 2 {
-			method := strings.TrimSpace(parts[len(parts)-1])
-			qual := strings.TrimRight(strings.TrimSpace(parts[len(parts)-2]), "?!")
-			e.addCall(callerUID, className, qual, method, line)
+	unwrap := func(cur *tree_sitter.Node) *tree_sitter.Node {
+		for cur != nil {
+			switch k := cur.Kind(); {
+			case k == "additive_expression" || k == "multiplicative_expression" || k == "bitwise_operation" || k == "infix_expression" || k == "equality_expression" || k == "conjunction_expression":
+				cur = cur.ChildByFieldName("rhs")
+			case k == "range_expression":
+				cur = cur.ChildByFieldName("end")
+			case k == "nil_coalescing_expression":
+				cur = cur.ChildByFieldName("if_nil")
+			case k == "postfix_expression" || (k == "prefix_expression" && !strings.HasPrefix(e.text(cur), ".")):
+				cur = cur.ChildByFieldName("target")
+			default:
+				return cur
+			}
 		}
+		return nil
+	}
+	if fn := unwrap(n.Child(0)); fn != nil && fn.Kind() == "simple_identifier" {
+		e.addCall(callerUID, className, "", e.text(fn), tsStartLine(fn))
+	} else if fn != nil && fn.Kind() == "navigation_expression" {
+		qual := "*"
+		if recv := unwrap(fn.ChildByFieldName("target")); recv != nil && recv.Kind() == "navigation_expression" {
+			if s := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(e.text(recv.ChildByFieldName("suffix"))), ".")); s != "" && !isSelfReceiverQualifier(s) {
+				qual = s
+			}
+		} else if recv != nil && (recv.Kind() == "simple_identifier" || recv.Kind() == "self_expression" || recv.Kind() == "super_expression") {
+			qual = strings.TrimRight(strings.TrimSpace(e.text(recv)), "?!")
+		}
+		e.addCall(callerUID, className, qual, strings.TrimPrefix(strings.TrimSpace(e.text(fn.ChildByFieldName("suffix"))), "."), tsStartLine(fn))
 	}
 }

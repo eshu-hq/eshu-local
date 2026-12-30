@@ -172,7 +172,7 @@ func extractTreeSitterFile(base extractedFile, src []byte) extractedFile {
 	case "typescript", "javascript":
 		ext.walkJSTS(root, "", "", false)
 	case "python":
-		ext.walkPython(root, "", "", "")
+		ext.walkPython(root, "", "", "", "")
 	case "rust":
 		ext.walkRust(root, "", "")
 	case "ruby":

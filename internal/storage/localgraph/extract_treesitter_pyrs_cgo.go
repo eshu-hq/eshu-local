@@ -11,7 +11,7 @@ import (
 	tree_sitter "github.com/tree-sitter/go-tree-sitter"
 )
 
-func (e *tsExtractor) walkPython(n *tree_sitter.Node, className, callerUID, decorators string) {
+func (e *tsExtractor) walkPython(n *tree_sitter.Node, className, callerUID, enclosingScope, decorators string) {
 	if n == nil {
 		return
 	}
@@ -25,11 +25,11 @@ func (e *tsExtractor) walkPython(n *tree_sitter.Node, className, callerUID, deco
 	case "decorated_definition":
 		decs := e.collectChildKindsText(n, "decorator")
 		if def := n.ChildByFieldName("definition"); def != nil {
-			e.walkPython(def, className, callerUID, decs)
+			e.walkPython(def, className, callerUID, enclosingScope, decs)
 		}
 		return
 	case "class_definition":
-		name := e.text(n.ChildByFieldName("name"))
+		name := strings.TrimSpace(e.text(n.ChildByFieldName("name")))
 		if name == "" {
 			return
 		}
@@ -38,11 +38,12 @@ func (e *tsExtractor) walkPython(n *tree_sitter.Node, className, callerUID, deco
 			e.addInherits(uid, e.text(supers), tsStartLine(supers))
 		}
 		if body := n.ChildByFieldName("body"); body != nil {
-			e.walkPython(body, name, "", "")
+			// Reset enclosingScope to name so class/method UIDs stay unscoped by outer defs.
+			e.walkPython(body, name, "", name, "")
 		}
 		return
 	case "function_definition":
-		name := e.text(n.ChildByFieldName("name"))
+		name := strings.TrimSpace(e.text(n.ChildByFieldName("name")))
 		if name == "" {
 			return
 		}
@@ -60,9 +61,13 @@ func (e *tsExtractor) walkPython(n *tree_sitter.Node, className, callerUID, deco
 			}
 		}
 		isTestFn := strings.HasPrefix(name, "test_")
-		uid := e.addNode(n, name, kind, recv, exported, isTestFn, decorators)
+		uid := e.addScopedPythonNode(n, name, kind, recv, enclosingScope, exported, isTestFn, decorators)
+		nextScope := joinPythonScope(enclosingScope, name)
+		if recv != "" {
+			nextScope = joinPythonScope(recv, name)
+		}
 		if body := n.ChildByFieldName("body"); body != nil {
-			e.walkPython(body, className, uid, "")
+			e.walkPython(body, className, uid, nextScope, "")
 		}
 		return
 	case "call":
@@ -70,7 +75,7 @@ func (e *tsExtractor) walkPython(n *tree_sitter.Node, className, callerUID, deco
 	}
 
 	for i := uint(0); i < n.ChildCount(); i++ {
-		e.walkPython(n.Child(i), className, callerUID, "")
+		e.walkPython(n.Child(i), className, callerUID, enclosingScope, "")
 	}
 }
 
