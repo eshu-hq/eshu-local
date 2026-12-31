@@ -4,8 +4,8 @@ go 1.26.12
 
 require (
 	github.com/eshu-hq/eshu-mcp v0.3.2
-	github.com/eshu-hq/eshu-sdk/runtimecontract v0.5.0
-	github.com/eshu-hq/eshu-sdk/wirecontract v0.3.0
+	github.com/eshu-hq/eshu-sdk/runtimecontract v0.6.1
+	github.com/eshu-hq/eshu-sdk/wirecontract v0.3.1
 	github.com/indigo-net/Brf.it v0.21.0
 	github.com/ncruces/go-sqlite3 v0.39.0
 	github.com/spf13/cobra v1.10.2
