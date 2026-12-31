@@ -103,8 +103,8 @@ func (p *parser) scanJS(i, end int, stopAtBrace bool) (int, bool) {
 			continue
 		}
 		if c == '/' && i+1 < end && (src[i+1] == '/' || src[i+1] == '*') {
-			next, ok := skipNonCode(src, i, end)
-			if !ok {
+			next, status := skipNonCode(src, i, end)
+			if status != skipOK {
 				return end, false
 			}
 			i = next
@@ -112,8 +112,13 @@ func (p *parser) scanJS(i, end int, stopAtBrace bool) (int, bool) {
 		}
 		switch {
 		case c == '\'' || c == '"' || c == '`':
-			next, ok := skipNonCode(src, i, end)
-			if !ok {
+			next, status := skipNonCode(src, i, end)
+			if status == skipTooDeep {
+				p.depthExceeded = true
+				p.diag(ReasonExcessiveNesting, i, "template literal nesting exceeds maximum depth of %d", maxTemplateLiteralDepth)
+				return end, false
+			}
+			if status != skipOK {
 				return end, false
 			}
 			i, st.prev = next, tokValue
@@ -248,8 +253,8 @@ func (p *parser) peek(j, end int) byte {
 			continue
 		}
 		if c == '/' && j+1 < end && (p.src[j+1] == '/' || p.src[j+1] == '*') {
-			next, ok := skipNonCode(p.src, j, end)
-			if !ok {
+			next, st := skipNonCode(p.src, j, end)
+			if st != skipOK {
 				return 0
 			}
 			j = next
@@ -269,7 +274,9 @@ func (p *parser) scanJSXElement(i, end int) (int, bool) {
 	}
 	tag, ok := p.parseOpenTag(i, end)
 	if !ok {
-		p.diag(ReasonMalformedTag, i, "<%s> start tag in a template expression is never closed with >", tag.name)
+		if !p.depthExceeded {
+			p.diag(ReasonMalformedTag, i, "<%s> start tag in a template expression is never closed with >", tag.name)
+		}
 		return end, false
 	}
 	p.recordComponent(tag)

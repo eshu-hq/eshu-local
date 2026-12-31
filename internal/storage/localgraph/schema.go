@@ -127,6 +127,28 @@ var schemaStatements = []string{
 	`CREATE INDEX IF NOT EXISTS idx_exactness_blockers_path ON exactness_blockers(worktree_id, path, blocker_kind)`,
 	`CREATE INDEX IF NOT EXISTS idx_symbol_roots_uid ON symbol_roots(worktree_id, uid)`,
 	`CREATE INDEX IF NOT EXISTS idx_symbol_roots_path ON symbol_roots(worktree_id, path)`,
+	`CREATE TABLE IF NOT EXISTS astro_node_regions (
+		worktree_id TEXT NOT NULL,
+		path        TEXT NOT NULL,
+		uid         TEXT NOT NULL,
+		region      TEXT NOT NULL,
+		PRIMARY KEY (worktree_id, uid),
+		FOREIGN KEY (worktree_id, path) REFERENCES files(worktree_id, path) ON DELETE CASCADE
+	)`,
+	`CREATE TABLE IF NOT EXISTS astro_ref_regions (
+		worktree_id TEXT NOT NULL,
+		source_path TEXT NOT NULL,
+		source_uid  TEXT NOT NULL,
+		edge_kind   TEXT NOT NULL,
+		target_name TEXT NOT NULL,
+		qualifier   TEXT NOT NULL DEFAULT '',
+		line        INTEGER NOT NULL DEFAULT 0,
+		region      TEXT NOT NULL,
+		PRIMARY KEY (worktree_id, source_uid, edge_kind, target_name, qualifier, line, region),
+		FOREIGN KEY (worktree_id, source_path) REFERENCES files(worktree_id, path) ON DELETE CASCADE
+	)`,
+	`CREATE INDEX IF NOT EXISTS idx_astro_node_regions_path ON astro_node_regions(worktree_id, path)`,
+	`CREATE INDEX IF NOT EXISTS idx_astro_ref_regions_path ON astro_ref_regions(worktree_id, source_path)`,
 }
 
 func buildSQLiteDSN(dbPath string, busyTimeoutMS int, readOnly bool) string {
@@ -212,6 +234,182 @@ func initializeSchema(ctx context.Context, db *sql.DB) error {
 
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("commit schema init tx: %w", err)
+	}
+	return nil
+}
+
+type astroRefKey struct {
+	sourcePath string
+	sourceUID  string
+	edgeKind   string
+	targetName string
+	qualifier  string
+	line       int
+}
+
+func insertAstroRegionsTx(ctx context.Context, tx *sql.Tx, worktreeID string, parsed []extractedFile) error {
+	hasAstro := false
+	for _, f := range parsed {
+		if f.Language == astroLanguage {
+			hasAstro = true
+			break
+		}
+	}
+	if !hasAstro {
+		return nil
+	}
+	nodeStmt, err := tx.PrepareContext(ctx, `
+		INSERT OR REPLACE INTO astro_node_regions(worktree_id, path, uid, region)
+		VALUES (?, ?, ?, ?)
+	`)
+	if err != nil {
+		return fmt.Errorf("prepare insert astro_node_regions: %w", err)
+	}
+	defer func() { _ = nodeStmt.Close() }()
+
+	refStmt, err := tx.PrepareContext(ctx, `
+		INSERT OR IGNORE INTO astro_ref_regions(
+			worktree_id, source_path, source_uid, edge_kind, target_name, qualifier, line, region
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+	`)
+	if err != nil {
+		return fmt.Errorf("prepare insert astro_ref_regions: %w", err)
+	}
+	defer func() { _ = refStmt.Close() }()
+
+	for _, f := range parsed {
+		if f.Language != astroLanguage {
+			continue
+		}
+		for _, n := range f.Nodes {
+			if n.Region == "" {
+				continue
+			}
+			if _, err := nodeStmt.ExecContext(ctx, worktreeID, f.Path, n.UID, n.Region); err != nil {
+				return fmt.Errorf("insert astro_node_regions %q: %w", n.UID, err)
+			}
+		}
+		for _, r := range f.RawRefs {
+			if r.Region == "" {
+				continue
+			}
+			if _, err := refStmt.ExecContext(ctx, worktreeID, r.SourcePath, r.SourceUID, r.EdgeKind, r.TargetName, r.Qualifier, r.Line, r.Region); err != nil {
+				return fmt.Errorf("insert astro_ref_regions %q -> %q: %w", r.SourceUID, r.TargetName, err)
+			}
+		}
+	}
+	return nil
+}
+
+func attachAstroRegionsForBatch(
+	ctx context.Context,
+	tx *sql.Tx,
+	worktreeID string,
+	batch []string,
+	fileMeta map[string]fileResolveMeta,
+	refsByPath map[string][]extractedRawRef,
+) (map[string]string, error) {
+	var astroPaths []string
+	for _, p := range batch {
+		if fileMeta[p].Language == astroLanguage {
+			astroPaths = append(astroPaths, p)
+		}
+	}
+	if len(astroPaths) == 0 {
+		return nil, nil
+	}
+
+	nodeRegions := make(map[string]string)
+	for _, chunk := range chunkStrings(astroPaths, sqlInChunkSize) {
+		query, args := buildInQuery(
+			`SELECT uid, region FROM astro_node_regions WHERE worktree_id = ? AND path IN (%s)`,
+			worktreeID, chunk,
+		)
+		if err := queryAstroNodeRegionsChunk(ctx, tx, query, args, nodeRegions); err != nil {
+			return nil, err
+		}
+	}
+
+	refRegions := make(map[astroRefKey][]string)
+	for _, chunk := range chunkStrings(astroPaths, sqlInChunkSize) {
+		query, args := buildInQuery(
+			`SELECT source_path, source_uid, edge_kind, target_name, qualifier, line, region
+			 FROM astro_ref_regions
+			 WHERE worktree_id = ? AND source_path IN (%s)
+			 ORDER BY source_path ASC, source_uid ASC, edge_kind ASC, target_name ASC, qualifier ASC, line ASC, region ASC`,
+			worktreeID, chunk,
+		)
+		if err := queryAstroRefRegionsChunk(ctx, tx, query, args, refRegions); err != nil {
+			return nil, err
+		}
+	}
+
+	for _, p := range astroPaths {
+		refs := refsByPath[p]
+		if len(refs) == 0 {
+			continue
+		}
+		expanded := make([]extractedRawRef, 0, len(refs))
+		for _, r := range refs {
+			key := astroRefKey{
+				sourcePath: r.SourcePath,
+				sourceUID:  r.SourceUID,
+				edgeKind:   r.EdgeKind,
+				targetName: r.TargetName,
+				qualifier:  r.Qualifier,
+				line:       r.Line,
+			}
+			regions := refRegions[key]
+			if len(regions) == 0 {
+				expanded = append(expanded, r)
+				continue
+			}
+			for _, reg := range regions {
+				cp := r
+				cp.Region = reg
+				expanded = append(expanded, cp)
+			}
+		}
+		refsByPath[p] = expanded
+	}
+	return nodeRegions, nil
+}
+
+func queryAstroNodeRegionsChunk(ctx context.Context, tx *sql.Tx, query string, args []any, out map[string]string) error {
+	rows, err := tx.QueryContext(ctx, query, args...)
+	if err != nil {
+		return fmt.Errorf("query astro_node_regions: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var uid, region string
+		if scanErr := rows.Scan(&uid, &region); scanErr != nil {
+			return fmt.Errorf("scan astro_node_regions: %w", scanErr)
+		}
+		out[uid] = region
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("iterate astro_node_regions: %w", err)
+	}
+	return nil
+}
+
+func queryAstroRefRegionsChunk(ctx context.Context, tx *sql.Tx, query string, args []any, out map[astroRefKey][]string) error {
+	rows, err := tx.QueryContext(ctx, query, args...)
+	if err != nil {
+		return fmt.Errorf("query astro_ref_regions: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var k astroRefKey
+		var region string
+		if scanErr := rows.Scan(&k.sourcePath, &k.sourceUID, &k.edgeKind, &k.targetName, &k.qualifier, &k.line, &region); scanErr != nil {
+			return fmt.Errorf("scan astro_ref_regions: %w", scanErr)
+		}
+		out[k] = append(out[k], region)
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("iterate astro_ref_regions: %w", err)
 	}
 	return nil
 }

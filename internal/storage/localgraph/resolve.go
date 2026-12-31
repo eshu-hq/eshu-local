@@ -13,12 +13,7 @@ func resolveFileRawRefs(
 	refs []extractedRawRef,
 	rctx resolveContext,
 ) []resolvedEdge {
-	fileImports := make(map[string][]string)
-	for _, ref := range refs {
-		if ref.EdgeKind == EdgeKindImports && ref.Qualifier != "" && ref.Qualifier != "_" {
-			fileImports[ref.Qualifier] = appendUniqueString(fileImports[ref.Qualifier], ref.TargetName)
-		}
-	}
+	fileImports, scopedImports := buildFileImportMaps(meta, refs)
 
 	type edgeKey struct {
 		sourceUID string
@@ -30,7 +25,7 @@ func resolveFileRawRefs(
 	edges := make([]resolvedEdge, 0, len(refs))
 
 	for _, ref := range refs {
-		edge, ok := resolveSingleRef(meta, ref, fileImports, rctx)
+		edge, ok := resolveSingleRef(meta, ref, importsForRef(meta, ref, fileImports, scopedImports), rctx)
 		if !ok {
 			continue
 		}
@@ -74,6 +69,9 @@ func resolveSingleRef(
 		filterCandidatesByLanguage(rctx.candidatesByName[ref.TargetName], meta.Language),
 		ref.EdgeKind, meta.Language,
 	)
+	if meta.Language == astroLanguage && ref.Region != "" {
+		cands = filterAstroScopeCandidates(meta.Path, ref.Region, cands, rctx.astroNodeRegions)
+	}
 
 	var target candidateNode
 	var method string

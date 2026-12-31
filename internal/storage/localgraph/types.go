@@ -5,8 +5,11 @@ package localgraph
 
 import (
 	"errors"
+	"fmt"
+	"strings"
 	"time"
 
+	"github.com/eshu-hq/eshu-local/internal/storage/localgraph/astro"
 	"github.com/eshu-hq/eshu-sdk/runtimecontract/exactdeadcode"
 )
 
@@ -175,6 +178,7 @@ type candidateNode struct {
 	Signature  string
 	Receiver   string
 	ModulePath string
+	Region     string
 }
 
 type fileResolveMeta struct {
@@ -215,6 +219,7 @@ type resolveContext struct {
 	lexImportCache   map[lexImportCacheKey]string   // (srcLang, normImp) -> matched module ("" = miss)
 	barrelReexports  map[string][]barrelReexport    // barrel file -> re-export entries
 	barrelHopCache   map[string][]barrelHopTarget   // (meta.Path, impPath, want) -> chased targets
+	astroNodeRegions map[string]string              // Astro node UID -> region ID ("frontmatter", "script:0", ...)
 }
 
 type barrelReexport struct {
@@ -226,4 +231,107 @@ type barrelReexport struct {
 type barrelHopTarget struct {
 	symName    string
 	directPath string
+}
+
+func remapAstroRegionUIDs(nodes []extractedNode, regionID string, seenUIDs map[string]int) map[string]string {
+	var remap map[string]string
+	for i := range nodes {
+		oldUID := nodes[i].UID
+		baseUID := stripNumericUIDSuffix(oldUID)
+		seenUIDs[baseUID]++
+		newUID := baseUID
+		if seenUIDs[baseUID] > 1 {
+			newUID = fmt.Sprintf("%s#%d", baseUID, seenUIDs[baseUID])
+		}
+		if newUID != oldUID {
+			if remap == nil {
+				remap = make(map[string]string)
+			}
+			remap[oldUID] = newUID
+			nodes[i].UID = newUID
+		}
+		nodes[i].Language = astroLanguage
+		nodes[i].Region = regionID
+	}
+	return remap
+}
+
+func stripNumericUIDSuffix(uid string) string {
+	hash := strings.LastIndexByte(uid, '#')
+	if hash < 0 || hash == len(uid)-1 {
+		return uid
+	}
+	for i := hash + 1; i < len(uid); i++ {
+		if uid[i] < '0' || uid[i] > '9' {
+			return uid
+		}
+	}
+	return uid[:hash]
+}
+
+// buildFileImportMaps partitions IMPORTS raw_refs into a file-wide map and,
+// for Astro files with region-tagged imports, per-scope maps so frontmatter
+// imports serve frontmatter+template while <script> imports stay isolated.
+func buildFileImportMaps(meta fileResolveMeta, refs []extractedRawRef) (map[string][]string, map[string]map[string][]string) {
+	fileImports := make(map[string][]string)
+	var scopedImports map[string]map[string][]string
+	for _, ref := range refs {
+		if ref.EdgeKind != EdgeKindImports || ref.Qualifier == "" || ref.Qualifier == "_" {
+			continue
+		}
+		if meta.Language == astroLanguage && ref.Region != "" {
+			scope := astro.Scope(ref.Region)
+			if scopedImports == nil {
+				scopedImports = make(map[string]map[string][]string)
+			}
+			if scopedImports[scope] == nil {
+				scopedImports[scope] = make(map[string][]string)
+			}
+			scopedImports[scope][ref.Qualifier] = appendUniqueString(scopedImports[scope][ref.Qualifier], ref.TargetName)
+			continue
+		}
+		fileImports[ref.Qualifier] = appendUniqueString(fileImports[ref.Qualifier], ref.TargetName)
+	}
+	return fileImports, scopedImports
+}
+
+func importsForRef(
+	meta fileResolveMeta,
+	ref extractedRawRef,
+	fileImports map[string][]string,
+	scopedImports map[string]map[string][]string,
+) map[string][]string {
+	if meta.Language == astroLanguage && ref.Region != "" {
+		return scopedImports[astro.Scope(ref.Region)]
+	}
+	return fileImports
+}
+
+// filterAstroScopeCandidates excludes same-file Astro declarations that live
+// in a different runtime scope from refRegion (frontmatter+template share the
+// server scope; each <script> block is isolated from frontmatter and other
+// <script> blocks). Cross-file candidates and the file's component node are
+// left intact for normal import/repo resolution.
+func filterAstroScopeCandidates(
+	filePath, refRegion string,
+	cands []candidateNode,
+	nodeRegions map[string]string,
+) []candidateNode {
+	if len(cands) == 0 || refRegion == "" {
+		return cands
+	}
+	out := make([]candidateNode, 0, len(cands))
+	for _, c := range cands {
+		if c.Path == filePath && c.Kind != astroComponentKind {
+			nodeRegion := c.Region
+			if nodeRegion == "" {
+				nodeRegion = nodeRegions[c.UID]
+			}
+			if nodeRegion != "" && !astro.SameScope(refRegion, nodeRegion) {
+				continue
+			}
+		}
+		out = append(out, c)
+	}
+	return out
 }

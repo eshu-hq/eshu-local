@@ -172,3 +172,83 @@ func TestScanCodeTopLevelCallsAndArgumentReferences(t *testing.T) {
 		t.Fatalf("ScanCode =\n%+v\nwant\n%+v", got, want)
 	}
 }
+
+func TestRegionIDsScopeAndPerRegionCodeSource(t *testing.T) {
+	src := []byte("---\nconst a = 1\n---\n<p>{a}</p>\n<script>\nlet b = 2\n</script>\n<script>\nlet c = 3\n</script>\n")
+	doc := Parse(src)
+	if len(doc.Diagnostics) != 0 {
+		t.Fatalf("diagnostics = %+v, want none", doc.Diagnostics)
+	}
+	wantIDs := []string{RegionFrontmatter, "script:0", "script:1"}
+	if len(doc.Regions) != len(wantIDs) {
+		t.Fatalf("regions = %+v, want %d", doc.Regions, len(wantIDs))
+	}
+	for i, wantID := range wantIDs {
+		if doc.Regions[i].ID != wantID {
+			t.Fatalf("region[%d].ID = %q, want %q", i, doc.Regions[i].ID, wantID)
+		}
+		part := doc.Regions[i].CodeSource(src)
+		if len(part) != len(src) || bytes.Count(part, []byte("\n")) != bytes.Count(src, []byte("\n")) {
+			t.Fatalf("region[%d].CodeSource changed length or lines", i)
+		}
+	}
+	if !strings.Contains(string(doc.Regions[0].CodeSource(src)), "const a = 1") ||
+		strings.Contains(string(doc.Regions[0].CodeSource(src)), "let b = 2") {
+		t.Fatalf("frontmatter CodeSource leaked script content: %q", doc.Regions[0].CodeSource(src))
+	}
+	if !strings.Contains(string(doc.Regions[2].CodeSource(src)), "let c = 3") ||
+		strings.Contains(string(doc.Regions[2].CodeSource(src)), "let b = 2") {
+		t.Fatalf("script:1 CodeSource leaked other region: %q", doc.Regions[2].CodeSource(src))
+	}
+
+	if !SameScope(RegionFrontmatter, RegionTemplate) || !SameScope(RegionTemplate, RegionFrontmatter) {
+		t.Fatal("frontmatter and template must share server scope")
+	}
+	if !SameScope("script:0", "script:0") {
+		t.Fatal("script:0 must match itself")
+	}
+	for _, pair := range [][2]string{
+		{RegionFrontmatter, "script:0"},
+		{RegionTemplate, "script:0"},
+		{"script:0", "script:1"},
+		{"", RegionFrontmatter},
+		{"", ""},
+	} {
+		if SameScope(pair[0], pair[1]) {
+			t.Fatalf("SameScope(%q, %q) = true, want false", pair[0], pair[1])
+		}
+	}
+}
+
+func TestTemplateLiteralNestingDepthCapEmitsDiagnostic(t *testing.T) {
+	nested := func(depth int) string {
+		return strings.Repeat("`${", depth) + "x" + strings.Repeat("}`", depth)
+	}
+	// Legitimate shallow nesting parses cleanly with zero diagnostics.
+	shallow := []byte("---\nconst ok = " + nested(4) + ";\n---\n<p>{" + nested(4) + "}</p>\n")
+	if doc := Parse(shallow); len(doc.Diagnostics) != 0 {
+		t.Fatalf("shallow nested template literals produced diagnostics: %+v", doc.Diagnostics)
+	}
+
+	deep := nested(maxTemplateLiteralDepth + 5)
+	cases := []struct {
+		name string
+		src  string
+		line int
+	}{
+		{"frontmatter", "---\nconst bad = " + deep + ";\n---\n<p/>\n", 2},
+		{"template expression", "<p>\n{" + deep + "}\n</p>\n", 2},
+		{"template attribute", "<div\n  data-x=" + deep + "\n/>\n", 2},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			doc := Parse([]byte(tc.src))
+			if len(doc.Diagnostics) != 1 || doc.Diagnostics[0].Reason != ReasonExcessiveNesting || doc.Diagnostics[0].Line != tc.line {
+				t.Fatalf("diagnostics = %+v, want single %s at line %d", doc.Diagnostics, ReasonExcessiveNesting, tc.line)
+			}
+			if doc.Diagnostics[0].Detail == "" {
+				t.Fatal("diagnostic detail must not be empty")
+			}
+		})
+	}
+}

@@ -67,9 +67,112 @@ func TestAstroLineAccuracyAndRegionRules(t *testing.T) {
 	}
 	requireEdge(t, store, testEdge{page.UID, "shout.ts:function:shout", EdgeKindCalls, ResolutionRepoUniqueName, 14})
 	requireEdge(t, store, testEdge{page.UID, card.UID, EdgeKindCalls, ResolutionImportBinding, 15})
-	// Frontmatter and client scripts share one file scope for heuristic
-	// resolution (documented in the astro package README).
-	requireEdge(t, store, testEdge{second.UID, "Page.astro:function:first", EdgeKindCalls, ResolutionSameFile, 20})
+	// Client <script> blocks are isolated from each other and from frontmatter.
+	requireNoEdgeTo(t, store, second.UID, "Page.astro:function:first")
+}
+
+// TestAstroScopeIsolationFrontmatterTemplateAndScripts proves Astro's server
+// scope (frontmatter + template) is isolated from client <script> blocks and
+// separate <script> blocks are isolated from each other:
+//   - same-named helpers in frontmatter vs <script> blocks bind to their own scope,
+//   - template expressions bind to frontmatter helpers (never <script> helpers),
+//   - <script> calls never bind to frontmatter declarations (exported or not)
+//     or to helpers declared in another <script> block,
+//   - frontmatter and <script> imports stay scoped to their own region,
+//   - incremental re-resolution preserves exact cold-index equivalence.
+func TestAstroScopeIsolationFrontmatterTemplateAndScripts(t *testing.T) {
+	repoDir := t.TempDir()
+	writeTestFiles(t, repoDir, map[string]string{
+		"server_util.ts": "export function loadData() { return 'srv'; }\n",
+		"client_util.ts": "export function loadData() { return 'cli'; }\n",
+		"Scoped.astro": `---
+import { loadData } from './server_util';
+function format(s: string) { return s.trim(); }
+export function serverOnly() { return loadData(); }
+function serverCaller() { return format('a'); }
+---
+<p>{format('tpl')}</p>
+<p>{serverOnly()}</p>
+<p>{clientOnly()}</p>
+<script>
+  import { loadData } from './client_util';
+  function format(s: string) { return s.toUpperCase(); }
+  function clientOnly() { return loadData(); }
+  function scriptZeroCaller() {
+    format('s0');
+    serverOnly();
+  }
+</script>
+<script>
+  function format(s: string) { return s.toLowerCase(); }
+  function scriptOneCaller() {
+    format('s1');
+    clientOnly();
+    serverOnly();
+  }
+</script>
+`,
+	})
+	store := openTransparencyStore(t, "astro-scope.sqlite")
+	mustIndex(t, store, IndexOptions{WorktreeRoot: repoDir})
+
+	componentUID := "Scoped.astro:component:Scoped"
+	fmFormat := "Scoped.astro:function:format"
+	s0Format := "Scoped.astro:function:format#2"
+	s1Format := "Scoped.astro:function:format#3"
+	serverOnly := "Scoped.astro:function:serverOnly"
+	serverCaller := "Scoped.astro:function:serverCaller"
+	clientOnly := "Scoped.astro:function:clientOnly"
+	s0Caller := "Scoped.astro:function:scriptZeroCaller"
+	s1Caller := "Scoped.astro:function:scriptOneCaller"
+
+	// Frontmatter + template share server scope and bind to frontmatter format.
+	requireEdge(t, store, testEdge{serverCaller, fmFormat, EdgeKindCalls, ResolutionSameFile, 5})
+	requireEdge(t, store, testEdge{componentUID, fmFormat, EdgeKindCalls, ResolutionSameFile, 7})
+	requireEdge(t, store, testEdge{componentUID, serverOnly, EdgeKindCalls, ResolutionSameFile, 8})
+	// Template must NOT bind to client-only <script> declarations.
+	requireNoEdgeTo(t, store, componentUID, clientOnly)
+
+	// Each <script> block binds same-named helper to its own block.
+	requireEdge(t, store, testEdge{s0Caller, s0Format, EdgeKindCalls, ResolutionSameFile, 15})
+	requireNoEdgeTo(t, store, s0Caller, fmFormat)
+	requireNoEdgeTo(t, store, s0Caller, s1Format)
+
+	requireEdge(t, store, testEdge{s1Caller, s1Format, EdgeKindCalls, ResolutionSameFile, 22})
+	requireNoEdgeTo(t, store, s1Caller, fmFormat)
+	requireNoEdgeTo(t, store, s1Caller, s0Format)
+
+	// Client <script> calls must NOT bind to frontmatter declarations (even exported)
+	// or to declarations in another <script> block.
+	requireNoEdgeTo(t, store, s0Caller, serverOnly)
+	requireNoEdgeTo(t, store, s1Caller, serverOnly)
+	requireNoEdgeTo(t, store, s1Caller, clientOnly)
+
+	// Region-scoped imports: frontmatter resolves loadData to server_util.ts,
+	// while <script> block 0 resolves loadData to client_util.ts.
+	requireEdge(t, store, testEdge{serverOnly, "server_util.ts:function:loadData", EdgeKindCalls, ResolutionImportBinding, 4})
+	requireEdge(t, store, testEdge{clientOnly, "client_util.ts:function:loadData", EdgeKindCalls, ResolutionImportBinding, 13})
+
+	// Incremental re-index after editing an imported .ts file must preserve
+	// exact Astro scope isolation (cold-index equivalence).
+	writeTestFile(t, repoDir, "server_util.ts", "// edited\nexport function loadData() { return 'srv2'; }\n")
+	mustIndex(t, store, IndexOptions{WorktreeRoot: repoDir})
+	requireEdge(t, store, testEdge{serverOnly, "server_util.ts:function:loadData", EdgeKindCalls, ResolutionImportBinding, 4})
+	requireEdge(t, store, testEdge{s0Caller, s0Format, EdgeKindCalls, ResolutionSameFile, 15})
+	requireNoEdgeTo(t, store, s0Caller, serverOnly)
+	assertEquivalenceWithColdIndex(t, repoDir, store)
+}
+
+// TestAstroScopeIsolationSameLineTemplateAndScript proves that a template
+// expression and a <script> block sharing the same source line stay isolated.
+func TestAstroScopeIsolationSameLineTemplateAndScript(t *testing.T) {
+	repoDir := t.TempDir()
+	writeTestFiles(t, repoDir, map[string]string{
+		"OneLine.astro": "<p>{onlyInScript()}</p><script>function onlyInScript() { return 1; }</script>\n",
+	})
+	store := openTransparencyStore(t, "astro-oneline.sqlite")
+	mustIndex(t, store, IndexOptions{WorktreeRoot: repoDir})
+	requireNoEdgeTo(t, store, "OneLine.astro:component:OneLine", "OneLine.astro:function:onlyInScript")
 }
 
 // TestAstroExtractionMatchesMaskedTypeScript proves line mapping by
