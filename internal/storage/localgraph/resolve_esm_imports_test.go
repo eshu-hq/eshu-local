@@ -145,7 +145,7 @@ func TestNormalizeLexicalImportPathESM(t *testing.T) {
 func TestResolveESMImportsTypeScriptAndTSX(t *testing.T) {
 	ctx := context.Background()
 	store := testOpenAndIndex(t, map[string]string{
-		// Exact synthetic repro from #13443: TS importing './other.js' -> other.ts.
+		// Synthetic ESM reproducer: TS importing './other.js' -> other.ts.
 		"other.ts": `export function ct() {
   return 42;
 }

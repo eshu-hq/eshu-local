@@ -8,7 +8,7 @@ import (
 	"testing"
 )
 
-// TestResolve13582LexicalCControlFlowAndCompoundAssign locks P1 #1: lexical C
+// TestResolve13582LexicalCControlFlowAndCompoundAssign verifies that lexical C
 // initializer scanning rejects control-flow headers and compound assignments.
 func TestResolve13582LexicalCControlFlowAndCompoundAssign(t *testing.T) {
 	cSrc := `int cb(int x) { return x; }
@@ -58,7 +58,7 @@ int control_headers(int n, int flags) {
 	}
 }
 
-// TestResolve13582CBareIdentNoCppMethodRef locks P1 #2: C bare-identifier
+// TestResolve13582CBareIdentNoCppMethodRef verifies that C bare-identifier
 // REFERENCES never resolve to C++ class methods while still resolving C++ free
 // functions.
 func TestResolve13582CBareIdentNoCppMethodRef(t *testing.T) {
@@ -91,7 +91,7 @@ int use_non_local(void) {
 	}
 }
 
-// TestResolve13582NonStdlibUnknownReceiverNoFreeFunction locks P1 #3:
+// TestResolve13582NonStdlibUnknownReceiverNoFreeFunction verifies that
 // non-stdlib method names on unknown receivers in explicit-receiver languages
 // (Python, Rust) never bind to top-level free functions, while Rust same-file
 // inline_mod::helper() still resolves.
@@ -147,7 +147,7 @@ pub fn same_inline_call() -> i32 {
 	testAssertHasCallEdge(t, ctx, store, "same_inline_call", "rust", "local_mod_helper", "rust")
 }
 
-// TestResolve13582InheritedSelfStdlibMethod locks P2 #1: self/Self calls
+// TestResolve13582InheritedSelfStdlibMethod verifies that self/Self calls
 // rewritten to the enclosing class/struct receiver still resolve inherited
 // stdlib-named methods (Python subclass self.get and Rust trait default
 // self.is_empty).
@@ -197,7 +197,7 @@ impl MyTrait for Foo {
 	testAssertHasCallEdge(t, ctx, store, "check", "rust", "is_empty", "rust")
 }
 
-// TestResolve13582CLocalShadowingAndScope locks P2 #2: local fn-ptr
+// TestResolve13582CLocalShadowingAndScope verifies local fn-ptr
 // declarations, post-pointer const/volatile/restrict qualifiers, single-line
 // function locals, brace-scoped for-loop locals, and tree-sitter
 // __attribute__((unused)) locals.
@@ -293,7 +293,7 @@ int attr_locals(void) {
 	}
 }
 
-// TestResolve13582CSignatureLineAndNestedInit locks P2 #3 and Advisory P3:
+// TestResolve13582CSignatureLineAndNestedInit verifies that
 // signature-line types never emit REFERENCES, nested initializers extract all
 // callback items, and call_expression inside nested initializers is preserved.
 func TestResolve13582CSignatureLineAndNestedInit(t *testing.T) {
@@ -360,7 +360,7 @@ int nested_init(void) {
 	testAssertHasCallEdge(t, ctx, store, "nested_init", "c", "make_val", "c")
 }
 
-// TestExtract13582RustChainedFieldQualifier locks Advisory P2: chained Rust
+// TestExtract13582RustChainedFieldQualifier verifies that chained Rust
 // field_expression calls (self.items.is_empty(), get_vec().is_empty()) emit
 // Qualifier == "*" and never hijack free functions or unrelated methods.
 func TestExtract13582RustChainedFieldQualifier(t *testing.T) {
@@ -413,10 +413,10 @@ impl Holder {
 	testAssertNoCallEdge(t, ctx, store, "check", "rust", "is_empty", "rust")
 }
 
-// TestResolve13582LexicalCMultiLineForAndSingleStmtInit locks Advisory P2 #1,
-// Advisory P2 #2, and P3: multi-line for headers keep codeParen across lines,
-// single-statement for bodies propagate pendingFor into compound-literal
-// initializers, and extractCDeclTokenIdent ignores sizeof(*p) array bounds.
+// TestResolve13582LexicalCMultiLineForAndSingleStmtInit verifies that
+// multi-line for headers keep codeParen across lines, single-statement for
+// bodies propagate pendingFor into compound-literal initializers, and
+// extractCDeclTokenIdent ignores sizeof(*p) array bounds.
 func TestResolve13582LexicalCMultiLineForAndSingleStmtInit(t *testing.T) {
 	if got := extractCDeclTokenIdent("arr[sizeof(*p)]"); got != "arr" {
 		t.Errorf("extractCDeclTokenIdent(arr[sizeof(*p)]) = %q, want %q", got, "arr")

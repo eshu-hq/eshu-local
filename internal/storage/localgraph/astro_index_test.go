@@ -9,8 +9,7 @@ import (
 	"testing"
 )
 
-// astroReproducerFiles is the exact three-file reproducer from
-// eshu-hq/eshu#13440.
+// astroReproducerFiles is a three-file Astro/TypeScript reproducer fixture.
 var astroReproducerFiles = map[string]string{
 	"text.ts": "export function normalize(s: string) { return s.trim(); }\n",
 	"Badge.astro": `---
@@ -98,8 +97,8 @@ func requireSingleSymbol(t *testing.T, s *Store, name, wantPath, wantKind string
 	return got
 }
 
-// TestAstroReproducerIndexesComponentsScriptsAndCalls pins acceptance
-// criteria 1-3 of #13440 under the active build mode (tree_sitter under CGO,
+// TestAstroReproducerIndexesComponentsScriptsAndCalls pins Astro component,
+// script, and call indexing under the active build mode (tree_sitter under CGO,
 // lexical under CGO_ENABLED=0).
 func TestAstroReproducerIndexesComponentsScriptsAndCalls(t *testing.T) {
 	ctx := context.Background()

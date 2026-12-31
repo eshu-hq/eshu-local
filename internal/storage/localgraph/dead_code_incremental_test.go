@@ -21,7 +21,7 @@ func suppressedRootByName(suppressed []exactdeadcode.SuppressedSymbol, name stri
 	return exactdeadcode.SuppressedSymbol{}, false
 }
 
-// TestIncrementalReindexPreservesGoMainRootAndDowngradesTruth reproduces #13445:
+// TestIncrementalReindexPreservesGoMainRootAndDowngradesTruth verifies that
 // editing a root-level package-main file and running a plain incremental
 // IndexWorktree (without GoTypeCheck) must preserve the go.main_function
 // symbol root so main and its callees are not falsely flagged dead, while still
@@ -187,7 +187,7 @@ func main() {}
 }
 
 // TestEvaluateDeadCodeOffsetAppliesUniformlyAcrossBuckets proves the
-// compiled binary uses runtimecontract v0.3.1 (#13445): Options
+// compiled binary uses runtimecontract v0.3.1+: Options
 // {Limit: 1, Offset: 1} must slice every result bucket (dead,
 // test_only_consumers, and suppressed) from index 1 while preserving the
 // pre-slice totals. Under v0.3.0 the suppressed bucket ignored Offset.

@@ -102,7 +102,7 @@ func (s *astroMCPSession) close() {
 	}
 }
 
-// astroIssueFiles is the exact three-file reproducer from eshu-hq/eshu#13440.
+// astroIssueFiles is a three-file Astro/TypeScript reproducer fixture.
 var astroIssueFiles = map[string]string{
 	"text.ts": "export function normalize(s: string) { return s.trim(); }\n",
 	"Badge.astro": "---\nimport { normalize } from './text';\nfunction caption(s: string) { return normalize(s); }\n---\n" +
@@ -142,7 +142,7 @@ func envTruth(env map[string]any) map[string]any {
 	return truth
 }
 
-// TestServeStdioAstroReproducerFindSymbolAndCallers drives the #13440
+// TestServeStdioAstroReproducerFindSymbolAndCallers drives the Astro
 // reproducer through local MCP: every symbol is found at its original path
 // and line, callers trace normalize -> caption -> Badge -> index, and no
 // astro-backed answer (including a zero-hit search) claims exact truth.

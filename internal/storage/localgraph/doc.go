@@ -5,7 +5,7 @@
 // O(changed files) incremental indexer keyed by git common-dir and worktree
 // root under the eshu home data root. Go files always use pure-Go go/ast;
 // non-Go languages use direct go-tree-sitter AST extraction under CGO_ENABLED=1
-// (with C3.8 per-language differential parity tracking via
+// (with per-language differential parity tracking via
 // ParityProvenTreeSitterLanguages) and fall back to the pure-Go lexical
 // extractor under CGO_ENABLED=0. Astro components (.astro, language "astro")
 // are split by the pure-Go astro subpackage into a line-preserving masked

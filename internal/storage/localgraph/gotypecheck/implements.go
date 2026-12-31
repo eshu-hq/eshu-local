@@ -53,11 +53,11 @@ func extractImplementsAndExternalRoots(
 
 		insts := genericInsts[c.named]
 
-		// Arbiter Fork B.1: Every exported method of a workspace concrete type
-		// implementing builtin error (including generic error types) becomes a
-		// RootHint so stdlib/third-party anonymous-interface assertions on
-		// errors (Unwrap, Is, As, Timeout, Temporary, GRPCStatus, Cause, etc.)
-		// never produce false dead positives. Unexported methods stay precise.
+		// Every exported method of a workspace concrete type implementing
+		// builtin error (including generic error types) becomes a RootHint so
+		// stdlib/third-party anonymous-interface assertions on errors (Unwrap,
+		// Is, As, Timeout, Temporary, GRPCStatus, Cause, etc.) never produce
+		// false dead positives. Unexported methods stay precise.
 		if errIface != nil && concreteSatisfiesInterface(c, errIface, insts) {
 			roots = append(roots, collectErrorTypeExportedMethodRoots(c, resolver)...)
 		}

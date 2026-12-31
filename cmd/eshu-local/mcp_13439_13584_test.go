@@ -89,8 +89,9 @@ func envIntField(t *testing.T, m map[string]any, key string) int {
 	return int(f)
 }
 
-// TestServeStdio13439FourCallerReproAndAstro verifies eshu-hq/eshu#13439
-// end-to-end through in-process `eshu-local mcp` stdio JSON-RPC:
+// TestServeStdio13439FourCallerReproAndAstro verifies four-caller resolution
+// and Astro script callbacks end-to-end through in-process `eshu-local mcp`
+// stdio JSON-RPC:
 // JS/TS/TSX top-level direct calls, arrow callback calls, function-reference
 // arguments, and enclosing function calls all appear with distinct call_line
 // values, plus Astro script event-listener callback references resolve to
@@ -194,8 +195,8 @@ func TestServeStdio13439FourCallerReproAndAstro(t *testing.T) {
 	})
 }
 
-// TestServeStdio13584DeadCodeExtractorsAndPagination verifies eshu-hq/eshu#13584
-// end-to-end through in-process `eshu-local mcp`:
+// TestServeStdio13584DeadCodeExtractorsAndPagination verifies dead-code
+// extractors and pagination end-to-end through in-process `eshu-local mcp`:
 //   - Part A (CGO tree-sitter): constructor instantiation, object-property value
 //     references, and TSX barrel re-exports are reachable and not reported dead.
 //   - Part B (CGO and !CGO): byte-budget trimmed find_dead_code responses report

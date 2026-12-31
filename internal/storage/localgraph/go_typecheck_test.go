@@ -180,7 +180,7 @@ func TestOnly(t *testing.T) { testOnlyHelper() }
 	return root
 }
 
-// TestHeuristicIndexNeverEmitsCompilerGoOrImplements pins Arbiter Fork 1:
+// TestHeuristicIndexNeverEmitsCompilerGoOrImplements verifies that
 // AST/heuristic indexing (including the GoTypeCheck=false default) must
 // never produce compiler_go edges, IMPLEMENTS edges, or exactness rows.
 func TestHeuristicIndexNeverEmitsCompilerGoOrImplements(t *testing.T) {
@@ -354,7 +354,7 @@ func TestMixedSCIPCompilerGoPrecedenceBothOrders(t *testing.T) {
 		if n := countEdgesByMethodKind(t, store, "demo.go", ResolutionSCIP, EdgeKindCalls); n != 1 {
 			t.Errorf("scip CALLS on demo.go = %d, want 1", n)
 		}
-		// Legacy meta row is retained for PR #13413 readers.
+		// Legacy meta row is retained for backward-compatible readers.
 		meta, ok, err := testMetaValue(ctx, store, scipCoveredFilesMetaKey(testWorktreeID(store)))
 		if err != nil || !ok || meta == "" || meta == "[]" {
 			t.Errorf("scip_covered_files meta = %q ok=%t err=%v, want retained", meta, ok, err)

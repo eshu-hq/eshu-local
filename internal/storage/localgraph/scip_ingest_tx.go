@@ -207,7 +207,7 @@ func (s *Store) commitSCIPEdgesTx(
 		// Only supersede heuristic and compiler_go CALLS/REFERENCES/IMPLEMENTS
 		// edges on files that have a non-empty replacement SCIP edge set so
 		// empty/definition-only SCIP documents never silently wipe
-		// pre-existing edges. SCIP outranks compiler_go (Arbiter Fork 1).
+		// pre-existing edges. SCIP outranks compiler_go.
 		replaceSources := make([]string, 0, len(edgesBySource))
 		for _, p := range activeCovered {
 			if edgesBySource[p] > 0 {
@@ -306,7 +306,7 @@ func upsertSCIPMetaTx(
 
 // upsertSCIPExactnessTx records canonical scip coverage in file_exactness
 // for every committed SCIP-covered file. The legacy
-// scip_covered_files:<wt> meta row is retained separately for PR #13413
+// scip_covered_files:<wt> meta row is retained separately for backward-compatible
 // readers; exactdeadcode reads file_exactness exclusively.
 func upsertSCIPExactnessTx(
 	ctx context.Context,

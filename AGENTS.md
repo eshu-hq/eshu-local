@@ -20,8 +20,7 @@
   (2) dogfood_14lang_cgo_test.go updates two hardcoded nested-def UID
   literals at lines 731 and 740 to
   `core/service.py:function:Service.execute.inner_closure` (owner-authorized
-  goal 2026-12-29, arbiter ruling, eshu-hq/eshu#13583; line count unchanged
-  at 1579). The cap
+  2026-12-29 for nested-def UID alignment; line count unchanged at 1579). The cap
   still applies to every non-test and newly added file, and no further
   oversize files may be added.
 - MIT SPDX header on every `.go` file.

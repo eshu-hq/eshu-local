@@ -24,7 +24,7 @@ var buildVersion = buildinfo.AppVersion()
 // drive it over io.Pipe; the default serves localmcp in-process so
 // `eshu-local mcp` never spawns an eshu-mcp subprocess.
 //
-//nolint:gochecknoglobals // CLI seam, mirrors the monorepo runner vars.
+// CLI seam mirroring the runner vars in local.go.
 var serveStdioFn = func(ctx context.Context, opts localMCPOptions, in io.Reader, out io.Writer) error {
 	return serveStdioWithStderr(ctx, opts, in, out, os.Stderr)
 }

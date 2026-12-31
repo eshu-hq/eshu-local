@@ -24,8 +24,8 @@ type rtaAnalysisResult struct {
 }
 
 // extractRTACallGraphEdges runs a single combined SSA + RTA pass when the
-// module contains at least one main package (Arbiter Fork C.4). Pure library
-// modules skip SSA creation and build entirely.
+// module contains at least one main package. Pure library modules skip SSA
+// creation and build entirely.
 func extractRTACallGraphEdges(
 	ctx context.Context,
 	pkgs []*packages.Package,
@@ -140,7 +140,7 @@ func hasMainPackage(pkgs []*packages.Package) bool {
 
 // indexWorkspaceSSAFunctionsByUID enumerates functions and methods declared in
 // workspace ssaPkgs only, avoiding ssautil.AllFunctions(prog) traversal over
-// hundreds of thousands of dependency functions (Arbiter Fork C.4).
+// hundreds of thousands of dependency functions.
 func indexWorkspaceSSAFunctionsByUID(
 	ctx context.Context,
 	prog *ssa.Program,
