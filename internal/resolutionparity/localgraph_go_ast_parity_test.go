@@ -15,11 +15,11 @@ import (
 	"github.com/eshu-hq/eshu-local/internal/storage/localgraph"
 )
 
-// TestLocalGraphGoASTDeclarationParity proves Arbiter Fork 3 / C3.8: pure-Go
-// go/ast declaration extraction in localgraph matches the canonical tree-sitter
-// Go parser declaration table (recorded from eshu-parser before #13355 retired
-// in-tree go/internal/parser) on function, method, struct, and interface names
-// and starting line numbers before Go declarations emit truth.level=exact.
+// TestLocalGraphGoASTDeclarationParity proves pure-Go go/ast declaration
+// extraction in localgraph matches the canonical tree-sitter Go parser
+// declaration table (recorded from eshu-parser) on function, method, struct,
+// and interface names and starting line numbers before Go declarations emit
+// truth.level=exact.
 func TestLocalGraphGoASTDeclarationParity(t *testing.T) {
 	t.Parallel()
 

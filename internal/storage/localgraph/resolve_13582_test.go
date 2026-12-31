@@ -8,9 +8,9 @@ import (
 	"testing"
 )
 
-// TestExtract13582PythonChainedReceiverQualifier locks #13582 bug 1 at the
-// extractor layer: chained Python attribute calls must never look like
-// unqualified free-function calls, in both tree-sitter and lexical modes.
+// TestExtract13582PythonChainedReceiverQualifier verifies at the extractor
+// layer that chained Python attribute calls never look like unqualified
+// free-function calls, in both tree-sitter and lexical modes.
 func TestExtract13582PythonChainedReceiverQualifier(t *testing.T) {
 	ef := extractFileContent("app/main.py", "h-13582-py", "python",
 		nonGoExtractorForLanguage("python"), []byte(`class Repo:
@@ -46,8 +46,9 @@ func TestExtract13582PythonChainedReceiverQualifier(t *testing.T) {
 	}
 }
 
-// TestResolve13582PythonUnknownReceiverNoFreeFunction locks #13582 bug 1 at
-// the resolver layer, including plain path.is_file() with a named qualifier.
+// TestResolve13582PythonUnknownReceiverNoFreeFunction verifies at the resolver
+// layer that unknown receivers, including plain path.is_file() with a named
+// qualifier, do not bind to free functions.
 func TestResolve13582PythonUnknownReceiverNoFreeFunction(t *testing.T) {
 	ctx := context.Background()
 	store := testOpenAndIndex(t, map[string]string{
@@ -76,8 +77,8 @@ def run_py():
 	testAssertHasCallEdge(t, ctx, store, "run_py", "python", "py_util", "python")
 }
 
-// TestResolve13582RustStdlibUnknownReceiver locks #13582 bug 2: Rust stdlib
-// method names on unknown receivers must not hijack unrelated struct methods.
+// TestResolve13582RustStdlibUnknownReceiver verifies that Rust stdlib
+// method names on unknown receivers do not hijack unrelated struct methods.
 func TestResolve13582RustStdlibUnknownReceiver(t *testing.T) {
 	ctx := context.Background()
 	store := testOpenAndIndex(t, map[string]string{
@@ -123,7 +124,7 @@ pub fn use_cache(cache: FileHashCache) -> i32 {
 	testAssertHasCallEdge(t, ctx, store, "use_cache", "rust", "custom_lookup", "rust")
 }
 
-// TestResolve13582CNoCppMethodAndFnPtrRefs locks #13582 bug 3: C CALLS never
+// TestResolve13582CNoCppMethodAndFnPtrRefs verifies that C CALLS never
 // match C++ methods, C free-function interop stays, and C function-pointer
 // values emit REFERENCES.
 func TestResolve13582CNoCppMethodAndFnPtrRefs(t *testing.T) {
@@ -397,9 +398,9 @@ int passes_real_fn(void) {
 	}
 }
 
-// TestResolve13582PythonClosureAndRustInlineModCollision locks advisory P2
-// fixes 1 and 2: Python method-nested closure self calls (positive + top-level
-// def negative) and lexical Rust inline-mod vs crate::/super:: collision.
+// TestResolve13582PythonClosureAndRustInlineModCollision verifies Python
+// method-nested closure self calls (positive + top-level def negative) and
+// lexical Rust inline-mod vs crate::/super:: collision handling.
 func TestResolve13582PythonClosureAndRustInlineModCollision(t *testing.T) {
 	ctx := context.Background()
 	pyStore := testOpenAndIndex(t, map[string]string{

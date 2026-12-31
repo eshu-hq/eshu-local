@@ -311,7 +311,7 @@ func UniqueTarget() {}
 	}
 	assertEquivalenceWithColdIndex(t, repoDir, store)
 
-	// Verify closed ADR #2222 resolution_method set across all edges.
+	// Verify the closed resolution_method set across all edges.
 	allowed := map[string]struct{}{
 		ResolutionSameFile:        {},
 		ResolutionImportBinding:   {},

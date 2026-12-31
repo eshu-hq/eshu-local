@@ -17,7 +17,7 @@ import (
 	"github.com/eshu-hq/eshu-sdk/runtimecontract/exactdeadcode"
 )
 
-// TestErrorTypeExportedMethodsAndNegativeControls proves B-P1:
+// TestErrorTypeExportedMethodsAndNegativeControls verifies error-type roots:
 //   - On a blocker-free package, exported methods of an error type (Unwrap, Is,
 //     As, Timeout, custom exported error hook) receive error-type RootHints and
 //     are NOT certified dead under exactdeadcode.
@@ -119,7 +119,7 @@ func main() {
 	}
 }
 
-// TestGenericErrorTypeExportedMethodsNotReportedDead proves P1-1:
+// TestGenericErrorTypeExportedMethodsNotReportedDead verifies that
 // generic concrete workspace error types (e.g. type gerr[T any]) receive
 // error-type exported-method and builtin error roots so Error()/Unwrap() are
 // never certified dead under exactdeadcode, while unexported methods stay dead.

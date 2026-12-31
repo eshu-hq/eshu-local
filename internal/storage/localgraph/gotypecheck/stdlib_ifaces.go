@@ -12,7 +12,7 @@ import (
 
 // buildSynthesizedStdlibInterfaces constructs signature-exact Go stdlib
 // interfaces that may be satisfied without importing their declaring package or
-// that stdlib asserts via anonymous/unexported interfaces (Arbiter Fork B).
+// that stdlib asserts via anonymous/unexported interfaces.
 func buildSynthesizedStdlibInterfaces(pkgs []*packages.Package) []namedInterfaceInfo {
 	errType := types.Universe.Lookup("error").Type()
 	stringType := types.Typ[types.String]

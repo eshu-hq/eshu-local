@@ -25,7 +25,7 @@ type resolvedConcreteTarget struct {
 }
 
 // extractWorkspaceInterfaceDispatch replaces whole-program cha.CallGraph with a
-// workspace-only go/types dynamic interface dispatch pass (Arbiter Fork C.3).
+// workspace-only go/types dynamic interface dispatch pass.
 //
 // It walks cleanPkgs syntax, skipping functions already precisely analyzed by
 // RTA (rtaCoveredUIDs), and for every MethodVal or MethodExpr whose receiver is
@@ -308,7 +308,7 @@ func concreteSatisfiesInterface(
 	}
 	// Conservative origin-method match when a generic concrete type is not
 	// instantiated in the same module (missing edges are forbidden; extra
-	// edges are acceptable per Arbiter Fork C.3).
+	// edges are acceptable for soundness).
 	return genericOriginMatchesInterface(c, iface)
 }
 

@@ -6,7 +6,7 @@ Embedded SQLite code-graph store and incremental indexer for single-machine /
 coding-agent zero-Docker workflows. Compiles cleanly under `CGO_ENABLED=0`
 (pure-Go `go/ast` + structural lexical extractors) and upgrades non-Go
 languages to direct `go-tree-sitter` AST extraction (`extractor = "tree_sitter"`)
-under `CGO_ENABLED=1` without importing `the retired monorepo parser`.
+under `CGO_ENABLED=1` without importing `github.com/eshu-hq/eshu/go` or requiring the standalone `eshu-parser` service.
 
 ## Ownership boundary
 
@@ -14,7 +14,7 @@ Owns the rebuildable SQLite schema (`PRAGMA user_version = 2`), worktree-keyed
 DB layout under `${ESHU_HOME}/local/codegraph/`, pure-Go Go AST (`go_ast`),
 build-tagged `//go:build cgo` direct `go-tree-sitter` AST extractors
 (`tree_sitter` for TS/TSX, JS, Python, Rust, Java, Ruby, PHP, C, C++, C#,
-Kotlin, Swift) with bounded per-language parser free-lists and the C3.8
+Kotlin, Swift) with bounded per-language parser free-lists and the
 per-language differential parity allowlist (`ParityProvenTreeSitterLanguages`,
 `IsTreeSitterParityProven`), pure-Go structural lexical extractors (`lexical`),
 pure-Go SCIP exact call/reference edge ingestion (`Store.IngestSCIP` emitting
@@ -26,8 +26,8 @@ the `gotypecheck` subpackage), per-scope exact dead-code certification
 single read-only SQLite WAL transaction), the
 normalized `file_exactness`, `exactness_blockers`, and `symbol_roots` tables,
 and cross-file incremental upsert/retract logic.
-Read-only query handlers live in `eshu-mcp` (retired from core in ).
-External `eshu-mcp` readers must tolerate schema version 2.
+Read-only query handlers live in `eshu-mcp`. External `eshu-mcp` readers must
+tolerate schema version 2.
 
 ## Dependencies
 
@@ -38,9 +38,8 @@ Standard library, `github.com/ncruces/go-sqlite3/driver`,
 `internal/home` under `CGO_ENABLED=0`. Under `//go:build cgo`, directly
 binds `github.com/tree-sitter/go-tree-sitter` and the grammar packages already
 pinned in `go.mod`. Must compile with `CGO_ENABLED=0` with zero CgoFiles and
-never import `the retired monorepo parser` or `go/internal/collector/repo/git` in
-production code (guarded by `TestLocalGraphProductionNeverImportsInternalParser`
-and the `localgraph-no-parser` depguard rule in `go/.golangci.yml`).
+never import `github.com/eshu-hq/eshu/go` in production code (guarded by
+`TestLocalGraphProductionNeverImportsInternalParser` and `boundary_test.go`).
 
 ## Telemetry
 
@@ -139,16 +138,13 @@ counters, and dead-code evaluation/exact/dead counters).
 - `ParityProvenTreeSitterLanguages()` lists ONLY the languages proven at 100%
   exact differential parity against the canonical `eshu-parser` declaration
   oracle recorded in `testdata/parity/*.golden.json` (all 12 non-Go tree-sitter
-  languages following: `c`, `cpp`, `csharp`, `java`,
+  languages: `c`, `cpp`, `csharp`, `java`,
   `javascript`, `kotlin`, `php`, `python`, `ruby`, `rust`, `swift`, and
   `typescript` including `.tsx`). Raw `eshu-parser` payloads
   (`testdata/parity/oracle_raw/*.parser.json`) and SHA-256 digests
-  (`testdata/parity/oracle_provenance.json`) are reproducibly generated and
-  verified against live `eshu-parser` by
-  `scripts/resnapshot-localgraph-parity-oracle.sh` (with script-to-provenance
-  pin consistency checked in `scripts/test-resnapshot-localgraph-parity-oracle.sh`
-  and fixture/raw/golden digests plus canonical projection checked in
-  `TestParityOracleRawPayloadsMatchGoldensAndProvenance`). Any language outside
+  (`testdata/parity/oracle_provenance.json`) are checked for digest integrity
+  and canonical projection in
+  `TestParityOracleRawPayloadsMatchGoldensAndProvenance`. Any language outside
   the proven set stays out of the allowlist.
 - `Store.IngestSCIP` enforces bounded reads (`MaxBytes`, default 128 MiB),
   rejects path-traversal `RelativePath` entries, decodes SCIP protobuf wire
@@ -200,6 +196,6 @@ counters, and dead-code evaluation/exact/dead counters).
 
 ## Related docs
 
-- `docs/internal/design/local-sqlite-code-graph-and-agent-ux.md`
-- `docs/internal/design/localgraph-exact-go-and-dead-code.md`
-- `docs/public/reference/local-data-root-spec.md`
+- [README.md](../../../README.md)
+- [Telemetry reference](../../../docs/reference/telemetry.md)
+- [Eshu documentation](https://docs.geteshu.com/)

@@ -13,8 +13,8 @@ import (
 	"testing"
 )
 
-// TestLocalGraphPackagesRemainPureGo pins Arbiter Fork 2 / C2.7: the zero-Docker
-// local SQLite packages (localgraph, localhooks) must resolve cleanly under
+// TestLocalGraphPackagesRemainPureGo enforces that the zero-Docker
+// local SQLite packages (localgraph, localhooks) resolve cleanly under
 // CGO_ENABLED=0 with zero CgoFiles and zero dependencies on runtime/cgo,
 // internal/parser, tree-sitter, or internal/collector/{repo,git}.
 func TestLocalGraphPackagesRemainPureGo(t *testing.T) {
@@ -75,7 +75,7 @@ func TestLocalGraphPackagesRemainPureGo(t *testing.T) {
 	}
 }
 
-// TestLocalGraphProductionNeverImportsInternalParser enforces the #13355/#13404
+// TestLocalGraphProductionNeverImportsInternalParser enforces the module
 // architectural boundary under both CGO_ENABLED=0 and CGO_ENABLED=1: production
 // Deps of ./internal/storage/localgraph (excluding external XTestImports) must
 // never pull in the retired monorepo module github.com/eshu-hq/eshu/go.

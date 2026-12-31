@@ -306,8 +306,8 @@ func renderHookBlock(opts HookOptions) string {
 	} else {
 		binary = shellQuoteToken(binary)
 	}
-	// Hooks pin --go-typecheck=false explicitly (Arbiter Fork 5b): the
-	// compiler-exact pass stays opt-in until dogfood latency is proven.
+	// Hooks pin --go-typecheck=false explicitly so compiler-exact Go analysis
+	// stays opt-in and hook refreshes stay fast.
 	cmdLine := fmt.Sprintf(`%s index --quiet --go-typecheck=false --worktree "$(git rev-parse --show-toplevel)"`, binary)
 	if opts.Sync {
 		cmdLine += " >/dev/null 2>&1 || true"

@@ -18,7 +18,7 @@ combined SSA + RTA (for `main` binaries), and workspace-only `go/types` dynamic
 interface dispatch over a worktree on disk.
 
 Does not own SQLite persistence, schema management, or dead-code certification
-policy (those belong to `go/internal/storage/localgraph` and
+policy (those belong to `internal/storage/localgraph` and
 `github.com/eshu-hq/eshu-sdk/runtimecontract/exactdeadcode`). Must never import
 its parent package `localgraph`.
 
@@ -77,5 +77,6 @@ calling `localgraph.Store` layer to log and meter.
 
 ## Related docs
 
-- `docs/internal/design/localgraph-exact-go-and-dead-code.md`
-- `docs/public/reference/dead-code-reachability-spec.md`
+- [localgraph README](../README.md)
+- [README.md](../../../../README.md)
+- [Eshu documentation](https://docs.geteshu.com/)

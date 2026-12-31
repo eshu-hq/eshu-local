@@ -10,7 +10,7 @@ import (
 	"github.com/eshu-hq/eshu-sdk/runtimecontract/exactdeadcode"
 )
 
-// TestWorkspaceInterfaceDispatchSoundness proves C-P1:
+// TestWorkspaceInterfaceDispatchSoundness verifies workspace interface dispatch:
 //   - library calling a stdlib interface (io.Writer) with a workspace impl
 //   - anonymous-interface assertion in workspace code
 //   - interface method value and method expression
@@ -136,7 +136,7 @@ func WirePredicate() bool {
 	}
 }
 
-// TestGenericFunctionsInMainBinaryPreserveInterfaceDispatch proves P0-1:
+// TestGenericFunctionsInMainBinaryPreserveInterfaceDispatch verifies that
 // generic functions instantiated inside a package main binary (including deep
 // generic call chains and type-parameter receivers) must emit interface
 // dispatch edges to concrete targets so exactdeadcode never falsely certifies
@@ -202,7 +202,7 @@ func main() {
 	}
 }
 
-// TestAnalyzePostLoadCancellationFailsClosed proves C-P1 cancellation clause:
+// TestAnalyzePostLoadCancellationFailsClosed verifies post-load cancellation:
 // when ctx expires after packages.Load completes, analyzeModule aborts cleanly,
 // clears covered files for that module, increments Stats.TimedOutModules, and
 // records BlockerTypecheckError for every file in that module.

@@ -41,7 +41,7 @@ Never introduce a `CGO_ENABLED=1`-only dependency into non-build-tagged files.
 Automated boundary tests in [boundary_test.go](boundary_test.go) and
 `internal/storage/localgraph/pure_go_boundary_test.go` enforce:
 
-- **Zero monorepo imports**: no `.go` file may import `github.com/eshu-hq/eshu/go`
+- **Zero core-module imports**: no `.go` file may import `github.com/eshu-hq/eshu/go`
   (`TestNoCoreModuleImports`).
 - **500-line file cap**: every `.go` file (test and non-test) must stay at or
   under 500 lines (`TestFileCap500Lines`), except the seven grandfathered
@@ -56,13 +56,14 @@ Automated boundary tests in [boundary_test.go](boundary_test.go) and
 
 ## Pull requests and CI expectations
 
-[.github/workflows/ci.yml](.github/workflows/ci.yml) runs four jobs on every PR
+[.github/workflows/ci.yml](.github/workflows/ci.yml) runs five jobs on every PR
 and push to `main`:
 
 - `lint` — `golangci-lint run`, `golangci-lint fmt --diff`, and `go mod tidy -diff`.
 - `test-cgo` — `go vet`, `go test -race -count=1 ./...`, and `go build ./cmd/eshu-local` with `CGO_ENABLED=1`.
 - `test-nocgo` — `go vet`, `go test -count=1 ./...`, and `go build ./cmd/eshu-local` with `CGO_ENABLED=0`.
 - `docs-check` — reusable `eshu-hq/.github` documentation integrity gate.
+- `public-hygiene` — reusable `eshu-hq/.github` public-surface hygiene check across READMEs, public docs, and workflows.
 
 `docs-check` requires:
 

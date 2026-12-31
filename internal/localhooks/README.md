@@ -3,8 +3,8 @@
 ## Purpose
 
 Stdlib-only git hook manager and MCP client configuration snippet generator for
-zero-Docker local SQLite code-graph workflows (`eshu local hooks install` and
-`eshu local hooks snippet`).
+zero-Docker local SQLite code-graph workflows (`eshu-local hooks install` and
+`eshu-local hooks snippet`).
 
 ## Ownership boundary
 
@@ -16,15 +16,14 @@ Owns:
   git common-directory containment (`ErrExternalHooksDir`) unless explicitly
   opted out via `HookOptions.AllowExternalHooksDir`.
 - Ready-to-paste client snippets (`ClientSnippet`) for `claude`, `codex`, and
-  `antigravity` invoking `eshu local mcp --worktree <root>` (which delegates
-  stdio MCP serving to `eshu-mcp --transport stdio --local-sqlite`).
+  `antigravity` invoking `eshu-local mcp --worktree <root>`.
 
 Does not own MCP protocol framing, tool dispatch, or SQLite indexing.
 
 ## Dependencies
 
 Go standard library only. Enforced as `CGO_ENABLED=0` pure Go by
-`go/internal/storage/localgraph/pure_go_boundary_test.go`.
+`internal/storage/localgraph/pure_go_boundary_test.go`.
 
 ## Telemetry
 
@@ -42,5 +41,5 @@ None; functions return structured `HookInstallResult` values and typed errors
 
 ## Related docs
 
-- `docs/public/run-locally/mcp-local.md`
-- `docs/internal/design/eshu-ecosystem-repository-migration.md`
+- [README.md](../../README.md)
+- [Eshu documentation](https://docs.geteshu.com/)

@@ -355,7 +355,7 @@ func resolveMethodOnUnknownReceiver(
 	if len(methods) == 0 {
 		// An attribute call on an unknown, non-import receiver in an
 		// explicit-receiver language is a method call, so it must never
-		// bind to a top-level free function by name alone (#13582).
+		// bind to a top-level free function by name alone.
 		// Imported module calls already resolved via import_binding,
 		// and Rust inline-module `::` calls resolve via their "::" suffix.
 		if meta.Extractor == ExtractorGoAST || isExplicitReceiverLanguage(meta.Language) {

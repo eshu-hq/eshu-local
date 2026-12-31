@@ -35,7 +35,7 @@ const (
 	EdgeKindImplements = "IMPLEMENTS"
 )
 
-// ResolutionMethod values form the closed ADR #2222 provenance set permitted
+// ResolutionMethod values form the closed provenance set permitted
 // in localgraph. Heuristic resolution emits only same_file, import_binding,
 // scope_unique_name, or repo_unique_name; exact SCIP ingestion emits scip;
 // compiler-exact Go analysis (Store.AnalyzeGo) emits compiler_go.
@@ -49,8 +49,8 @@ const (
 	ResolutionSCIP            = "scip"
 	// ResolutionCompilerGo tags edges committed by Store.AnalyzeGo from
 	// go/types + combined SSA/RTA + workspace-only interface dispatch. It is a
-	// localgraph-only extension of the ADR #2222 set (Arbiter Fork 1) and is
-	// never emitted by hosted reducer, cypher storage, or query paths.
+	// localgraph-only extension of the resolution_method set and is never
+	// emitted by hosted reducer, cypher storage, or query paths.
 	ResolutionCompilerGo = "compiler_go"
 )
 
@@ -82,8 +82,8 @@ type IndexOptions struct {
 	Workers      int
 	MaxFileBytes int64
 	// GoTypeCheck runs Store.AnalyzeGo (with tests included) after a
-	// successful index commit when true. It defaults to false (Arbiter
-	// Fork 5b); Go module or type-check failures never fail indexing.
+	// successful index commit when true. It defaults to false; Go module or
+	// type-check failures never fail indexing.
 	GoTypeCheck bool
 	// GoTypeCheckTimeout overrides DefaultGoAnalyzeTimeout when > 0.
 	GoTypeCheckTimeout time.Duration

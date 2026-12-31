@@ -19,10 +19,11 @@ import (
 	"golang.org/x/tools/go/packages"
 )
 
-// TestStdlibAnonymousAndUnexportedInterfaceDriftGuard proves B-P2:
-// scans $(go env GOROOT)/src (excluding tests, testdata, cmd, vendor, internal,
-// runtime, syscall) for anonymous interface type assertions/cases and
-// unexported named interfaces with exported methods used in type assertions.
+// TestStdlibAnonymousAndUnexportedInterfaceDriftGuard guards against stdlib
+// interface drift by scanning $(go env GOROOT)/src (excluding tests, testdata,
+// cmd, vendor, internal, runtime, syscall) for anonymous interface type
+// assertions/cases and unexported named interfaces with exported methods used
+// in type assertions.
 // Every discovered method signature (parameter types, variadic marker, and
 // result types) must either match a live method synthesized by
 // buildSynthesizedStdlibInterfaces, match an explicit error-type rule
