@@ -6,7 +6,7 @@ Embedded SQLite code-graph store and incremental indexer for single-machine /
 coding-agent zero-Docker workflows. Compiles cleanly under `CGO_ENABLED=0`
 (pure-Go `go/ast` + structural lexical extractors) and upgrades non-Go
 languages to direct `go-tree-sitter` AST extraction (`extractor = "tree_sitter"`)
-under `CGO_ENABLED=1` with zero external parser dependencies.
+under `CGO_ENABLED=1` without importing `github.com/eshu-hq/eshu/go` or requiring the standalone `eshu-parser` service.
 
 ## Ownership boundary
 

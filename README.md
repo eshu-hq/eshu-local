@@ -69,7 +69,8 @@ working directory.
   indexes are stored (`${ESHU_HOME}/local/codegraph/`); defaults to the
   platform user data directory.
 - `ESHU_LOG_LEVEL` — controls structured JSON log verbosity on `stderr`
-  (`debug`, `info`, `warn`, `error`; defaults to `warn`).
+  (`debug` [emits `INFO` and above], `info`, `warn`/`warning`, `error`;
+  defaults to `warn`).
 
 ## eshu-local, eshu-cli, and hosted Eshu
 
