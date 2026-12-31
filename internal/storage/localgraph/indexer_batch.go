@@ -101,6 +101,7 @@ func (s *Store) applyIndexChanges(
 	skippedPaths []string,
 	skippedBlockers []SkippedFileBlocker,
 	unsupported UnsupportedFileSummary,
+	markAstroVersion bool,
 ) (incrementalTxResult, error) {
 	if len(changed) <= parseBatchSize {
 		parsed, counts, err := parseChangedFilesParallel(ctx, changed, workers)
@@ -124,6 +125,11 @@ func (s *Store) applyIndexChanges(
 			if err := upsertUnsupportedFilesTx(ctx, tx, id.WorktreeID, unsupported); err != nil {
 				return s.wrapDBErr("upsert unsupported files", err)
 			}
+			if markAstroVersion {
+				if err := upsertAstroRegionScopeVersionTx(ctx, tx, id.WorktreeID); err != nil {
+					return s.wrapDBErr("upsert astro region scope version", err)
+				}
+			}
 			return nil
 		})
 		return res, err
@@ -132,7 +138,7 @@ func (s *Store) applyIndexChanges(
 	return s.applyMultiBatchIndex(
 		ctx, id, headSHA, indexedAt, cleanTree,
 		deletedPaths, changed, changedModules, workers, isColdOrFull,
-		skippedPaths, skippedBlockers, unsupported,
+		skippedPaths, skippedBlockers, unsupported, markAstroVersion,
 	)
 }
 
@@ -149,6 +155,7 @@ func (s *Store) applyMultiBatchIndex(
 	skippedPaths []string,
 	skippedBlockers []SkippedFileBlocker,
 	unsupported UnsupportedFileSummary,
+	markAstroVersion bool,
 ) (incrementalTxResult, error) {
 	changedPaths := make([]string, len(changed))
 	for i, f := range changed {
@@ -218,7 +225,7 @@ func (s *Store) applyMultiBatchIndex(
 		ctx, id, headSHA, indexedAt, cleanTree,
 		deletedPaths, changedPaths, changedModules,
 		affectedNamesSet, priorEdgeCallers, totalCounts, isColdOrFull,
-		skippedPaths, skippedBlockers, unsupported,
+		skippedPaths, skippedBlockers, unsupported, markAstroVersion,
 	)
 }
 
@@ -287,6 +294,7 @@ func (s *Store) finalizeMultiBatchTx(
 	skippedPaths []string,
 	skippedBlockers []SkippedFileBlocker,
 	unsupported UnsupportedFileSummary,
+	markAstroVersion bool,
 ) (incrementalTxResult, error) {
 	var res incrementalTxResult
 	res.counts = totalCounts
@@ -340,6 +348,11 @@ func (s *Store) finalizeMultiBatchTx(
 		}
 		if err := upsertUnsupportedFilesTx(ctx, tx, id.WorktreeID, unsupported); err != nil {
 			return s.wrapDBErr("upsert unsupported files", err)
+		}
+		if markAstroVersion {
+			if err := upsertAstroRegionScopeVersionTx(ctx, tx, id.WorktreeID); err != nil {
+				return s.wrapDBErr("upsert astro region scope version", err)
+			}
 		}
 		return nil
 	})

@@ -143,7 +143,11 @@ counters, and dead-code evaluation/exact/dead counters).
   `<script>` block is isolated from frontmatter, template expressions, and
   every other `<script>` block (so client `<script>` calls never bind to
   server frontmatter declarations, and same-named helpers in different regions
-  resolve within their own scope).
+  resolve within their own scope). Existing `SchemaVersion = 2` stores created
+  before region isolation are upgraded lazily on the first incremental
+  `IndexWorktree` pass via the per-worktree `astro_region_scope_version:<wt>`
+  `meta` marker, which queues unchanged `.astro` files for one-time
+  re-extraction without changing `files.extractor` or triggering a full rebuild.
 - `ParityProvenTreeSitterLanguages()` lists ONLY the languages proven at 100%
   exact differential parity against the canonical `eshu-parser` declaration
   oracle recorded in `testdata/parity/*.golden.json` (all 12 non-Go tree-sitter
