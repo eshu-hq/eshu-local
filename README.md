@@ -10,6 +10,18 @@ hooks or automatically before MCP tool calls.
 Full documentation for the Eshu project lives at
 [docs.geteshu.com](https://docs.geteshu.com/).
 
+## Quickstart
+
+From any git worktree (after building or downloading `eshu-local`):
+
+```sh
+eshu-local index                      # Index the worktree into local SQLite
+eshu-local dead-code                  # Query exact dead code from the CLI
+eshu-local mcp                        # Serve the graph to coding agents over stdio MCP
+```
+
+See [docs/getting-started.md](docs/getting-started.md) for CGO/non-CGO builds, `--go-typecheck`/`--scip`, git hooks, and MCP client setup snippets.
+
 ## How it works
 
 ```mermaid
@@ -110,6 +122,8 @@ CGO, the race detector, and builds in both modes.
 
 ## Documentation
 
+- [Getting started](docs/getting-started.md) — install/build, quickstart,
+  MCP client setup snippets, and git auto-refresh hooks.
 - [Eshu documentation](https://docs.geteshu.com/) — guides and
   reference for the whole project.
 - [Telemetry reference](docs/reference/telemetry.md) — canonical
