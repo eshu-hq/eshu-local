@@ -112,10 +112,14 @@ counters, and dead-code evaluation/exact/dead counters).
   accurate.
 - Never silently falls back to lexical extraction under a `"tree_sitter"` label.
 - Astro (`.astro`, language `astro`): the pure-Go `astro` subpackage splits
-  frontmatter and JavaScript/TypeScript `<script>` bodies into a
-  line-preserving masked buffer that the TypeScript tree-sitter walker
-  (`CGO_ENABLED=1`, extractor `tree_sitter`) or lexical extractor
-  (`CGO_ENABLED=0`) parses, so node lines are the original `.astro` lines.
+  frontmatter and each JavaScript/TypeScript `<script>` body into identified
+  regions (`frontmatter`, `script:0`, `script:1`, ...), and each region runs
+  individually through the TypeScript tree-sitter walker (`CGO_ENABLED=1`,
+  extractor `tree_sitter`) or lexical extractor (`CGO_ENABLED=0`) on a
+  line-preserving masked buffer so node lines are the original `.astro` lines
+  and every declaration and ref carries its originating region (`frontmatter`,
+  `template`, or `script:N`), persisted in cascade-owned `astro_node_regions`
+  and `astro_ref_regions` tables (keeping `SchemaVersion = 2`).
   Each file gets one `component` node named after its stem (lines 1..N,
   exported) unless an explicit top-level declaration already owns that name;
   template refs and top-level code refs use it as their source. Component tags
@@ -126,15 +130,24 @@ counters, and dead-code evaluation/exact/dead counters).
   specifiers never resolve to `.astro`. `astro` is deliberately not
   parity-proven, so readers never report exact truth for astro symbols.
   Unanalyzable regions (unclosed frontmatter or script, malformed tags,
-  unsupported script languages such as `lang="coffee"`, tree-sitter syntax
+  unsupported script languages such as `lang="coffee"`, excessive template
+  literal nesting, tree-sitter syntax
   errors) are stored as `exactness_blockers` rows of kind
   `skipped_source_file` (detail `astro <reason> at line N: ...`) owned by the
   `files` row, and `upsertSkippedFileBlockersTx` folds rows joined to
   `files.language = 'astro'` into `skipped_file_blockers` inside every meta
   write transaction (0-change, single-tx, multi-batch), so an unchanged
   partial file stays disclosed and an edit or delete retracts it by cascade.
-  Frontmatter and client scripts share one file scope for heuristic
-  resolution.
+  Same-file resolution and import bindings isolate Astro runtime scopes:
+  frontmatter and template expressions share the server scope, while each
+  `<script>` block is isolated from frontmatter, template expressions, and
+  every other `<script>` block (so client `<script>` calls never bind to
+  server frontmatter declarations, and same-named helpers in different regions
+  resolve within their own scope). Existing `SchemaVersion = 2` stores created
+  before region isolation are upgraded lazily on the first incremental
+  `IndexWorktree` pass via the per-worktree `astro_region_scope_version:<wt>`
+  `meta` marker, which queues unchanged `.astro` files for one-time
+  re-extraction without changing `files.extractor` or triggering a full rebuild.
 - `ParityProvenTreeSitterLanguages()` lists ONLY the languages proven at 100%
   exact differential parity against the canonical `eshu-parser` declaration
   oracle recorded in `testdata/parity/*.golden.json` (all 12 non-Go tree-sitter

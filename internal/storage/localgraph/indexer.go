@@ -109,14 +109,19 @@ func (s *Store) IndexWorktree(ctx context.Context, opts IndexOptions) (IndexStat
 	if err != nil {
 		return IndexStats{}, err
 	}
+	needsAstroReextract, err := s.needsAstroRegionReextract(ctx, id.WorktreeID)
+	if err != nil {
+		return IndexStats{}, err
+	}
 	effectiveFull := opts.Full || inProgress
 
 	changed, deleted, unchanged, hashSkippedBlockers, err := hashAndPartitionFiles(
-		ctx, disc.files, existingStats, effectiveFull, workers, started,
+		ctx, disc.files, existingStats, effectiveFull, needsAstroReextract, workers, started,
 	)
 	if err != nil {
 		return IndexStats{}, err
 	}
+	markAstroVersion := needsAstroReextract && (effectiveFull || !hasSkippedExistingAstroFile(hashSkippedBlockers, existingStats))
 	// Only size-cap and stat/hash skips count toward FilesSkipped and exactness;
 	// .gitignored and unchanged files are tracked in their own counters.
 	skippedBlockers := mergeSkippedFileBlockers(disc.skippedBlockers, hashSkippedBlockers)
@@ -141,7 +146,7 @@ func (s *Store) IndexWorktree(ctx context.Context, opts IndexOptions) (IndexStat
 
 	if !inProgress && len(changed) == 0 && len(deleted) == 0 {
 		if err := s.touchWorktreeMetadata(
-			ctx, id, headSHA, indexedAt, cleanTree, skippedPaths, skippedBlockers, disc.unsupported,
+			ctx, id, headSHA, indexedAt, cleanTree, skippedPaths, skippedBlockers, disc.unsupported, markAstroVersion,
 		); err != nil {
 			return IndexStats{}, err
 		}
@@ -161,7 +166,7 @@ func (s *Store) IndexWorktree(ctx context.Context, opts IndexOptions) (IndexStat
 	isColdOrFull := effectiveFull || len(existingStats) == 0
 	txRes, err := s.applyIndexChanges(
 		ctx, id, headSHA, indexedAt, cleanTree, deleted, changed, changedModules,
-		workers, isColdOrFull, skippedPaths, skippedBlockers, disc.unsupported,
+		workers, isColdOrFull, skippedPaths, skippedBlockers, disc.unsupported, markAstroVersion,
 	)
 	if err != nil {
 		return IndexStats{}, err
@@ -215,6 +220,7 @@ func hashAndPartitionFiles(
 	discovered []discoveredFile,
 	existing map[string]indexedFileStat,
 	full bool,
+	forceAstroReextract bool,
 	workers int,
 	now time.Time,
 ) (changed []discoveredFile, deleted []string, unchanged []string, hashSkippedBlockers []SkippedFileBlocker, err error) {
@@ -226,7 +232,8 @@ func hashAndPartitionFiles(
 		seen[f.RelPath] = struct{}{}
 		prev, ok := existing[f.RelPath]
 		extractorChanged := ok && prev.Extractor != f.Extractor
-		if !full && ok && !extractorChanged && prev.MtimeNS > 0 && prev.SizeBytes == f.SizeBytes && prev.MtimeNS == f.MtimeNS {
+		forceReextract := ok && forceAstroReextract && f.Language == astroLanguage
+		if !full && ok && !extractorChanged && !forceReextract && prev.MtimeNS > 0 && prev.SizeBytes == f.SizeBytes && prev.MtimeNS == f.MtimeNS {
 			mtime := time.Unix(0, f.MtimeNS)
 			if now.Sub(mtime) >= racyGitWindow {
 				f.ContentHash = prev.ContentHash
@@ -254,7 +261,8 @@ func hashAndPartitionFiles(
 			f := discovered[idx]
 			prev, ok := existing[f.RelPath]
 			extractorChanged := ok && prev.Extractor != f.Extractor
-			if full || !ok || prev.ContentHash != f.ContentHash || extractorChanged {
+			forceReextract := ok && forceAstroReextract && f.Language == astroLanguage
+			if full || !ok || prev.ContentHash != f.ContentHash || extractorChanged || forceReextract {
 				changed = append(changed, f)
 			} else {
 				unchanged = append(unchanged, f.RelPath)
@@ -395,6 +403,18 @@ func (s *Store) loadIndexedFileStats(ctx context.Context, worktreeID string) (ma
 	return out, nil
 }
 
+func hasSkippedExistingAstroFile(blockers []SkippedFileBlocker, existing map[string]indexedFileStat) bool {
+	for _, blk := range blockers {
+		if _, ok := existing[blk.Path]; !ok {
+			continue
+		}
+		if lang, _, ok := classifySourceFile(blk.Path); ok && lang == astroLanguage {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *Store) touchWorktreeMetadata(
 	ctx context.Context,
 	id WorktreeIdentity,
@@ -403,6 +423,7 @@ func (s *Store) touchWorktreeMetadata(
 	skippedPaths []string,
 	skippedBlockers []SkippedFileBlocker,
 	unsupported UnsupportedFileSummary,
+	markAstroVersion bool,
 ) error {
 	return s.runWriteTxWithRetry(ctx, "touch worktree tx", func(tx *sql.Tx) error {
 		if err := upsertWorktreeRowTx(ctx, tx, id, headSHA, indexedAt); err != nil {
@@ -419,6 +440,11 @@ func (s *Store) touchWorktreeMetadata(
 		}
 		if err := upsertUnsupportedFilesTx(ctx, tx, id.WorktreeID, unsupported); err != nil {
 			return s.wrapDBErr("upsert unsupported files", err)
+		}
+		if markAstroVersion {
+			if err := upsertAstroRegionScopeVersionTx(ctx, tx, id.WorktreeID); err != nil {
+				return s.wrapDBErr("upsert astro region scope version", err)
+			}
 		}
 		return nil
 	})

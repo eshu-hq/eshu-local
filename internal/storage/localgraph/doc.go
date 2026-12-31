@@ -8,10 +8,13 @@
 // (with per-language differential parity tracking via
 // ParityProvenTreeSitterLanguages) and fall back to the pure-Go lexical
 // extractor under CGO_ENABLED=0. Astro components (.astro, language "astro")
-// are split by the pure-Go astro subpackage into a line-preserving masked
-// TypeScript buffer for the same extractors, get one "component" node per
-// file, and persist unanalyzable regions as skipped_source_file
-// exactness_blockers rows folded into the skipped_file_blockers meta row.
+// are split by the pure-Go astro subpackage into identified frontmatter and
+// <script> regions extracted individually on line-preserving masked TypeScript
+// buffers so declarations and references carry their originating region
+// (isolating each <script> block from frontmatter/template and other <script>
+// blocks during resolution), get one "component" node per file, and persist
+// unanalyzable regions as skipped_source_file exactness_blockers rows folded
+// into the skipped_file_blockers meta row.
 // JS/TS barrel re-exports are encoded without schema changes as IMPORTS
 // raw_refs with reexport: qualifiers and resolved with cycle detection up to
 // 4 hops (export { default as Alias } matches same-named default declarations;

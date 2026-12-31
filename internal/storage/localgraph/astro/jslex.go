@@ -48,12 +48,30 @@ func isASCIILetter(c byte) bool {
 	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
 }
 
+// maxTemplateLiteralDepth bounds recursive `${`...`}` template-literal
+// nesting so pathological inputs emit a diagnostic instead of overflowing the
+// call stack.
+const maxTemplateLiteralDepth = 64
+
+type skipStatus int
+
+const (
+	skipOK skipStatus = iota
+	skipUnterminated
+	skipTooDeep
+)
+
 // skipNonCode skips a comment, string, or template literal starting at i.
-// It returns (i, true) when src[i] starts none of them, and ok=false when the
-// construct is unterminated before end. Quoted strings stop at a newline
-// because JavaScript forbids raw newlines in them; this bounds the damage of
-// an unrecognized regular expression literal to a single line.
-func skipNonCode(src []byte, i, end int) (int, bool) {
+// It returns (i, skipOK) when src[i] starts none of them, skipUnterminated when
+// the construct is unterminated before end, and skipTooDeep when template
+// literal nesting exceeds maxTemplateLiteralDepth. Quoted strings stop at a
+// newline because JavaScript forbids raw newlines in them; this bounds the
+// damage of an unrecognized regular expression literal to a single line.
+func skipNonCode(src []byte, i, end int) (int, skipStatus) {
+	return skipNonCodeDepth(src, i, end, 0)
+}
+
+func skipNonCodeDepth(src []byte, i, end, depth int) (int, skipStatus) {
 	c := src[i]
 	switch {
 	case c == '/' && i+1 < end && src[i+1] == '/':
@@ -61,19 +79,19 @@ func skipNonCode(src []byte, i, end int) (int, bool) {
 		for j < end && src[j] != '\n' {
 			j++
 		}
-		return j, true
+		return j, skipOK
 	case c == '/' && i+1 < end && src[i+1] == '*':
 		idx := bytes.Index(src[i+2:end], []byte("*/"))
 		if idx < 0 {
-			return end, false
+			return end, skipUnterminated
 		}
-		return i + 2 + idx + 2, true
+		return i + 2 + idx + 2, skipOK
 	case c == '\'' || c == '"':
-		return skipQuoted(src, i, end), true
+		return skipQuoted(src, i, end), skipOK
 	case c == '`':
-		return skipTemplateLiteral(src, i, end)
+		return skipTemplateLiteralDepth(src, i, end, depth)
 	}
-	return i, true
+	return i, skipOK
 }
 
 func skipQuoted(src []byte, i, end int) int {
@@ -94,7 +112,14 @@ func skipQuoted(src []byte, i, end int) int {
 	return end
 }
 
-func skipTemplateLiteral(src []byte, i, end int) (int, bool) {
+func skipTemplateLiteral(src []byte, i, end int) (int, skipStatus) {
+	return skipTemplateLiteralDepth(src, i, end, 0)
+}
+
+func skipTemplateLiteralDepth(src []byte, i, end, depth int) (int, skipStatus) {
+	if depth >= maxTemplateLiteralDepth {
+		return end, skipTooDeep
+	}
 	j := i + 1
 	for j < end {
 		switch src[j] {
@@ -102,12 +127,12 @@ func skipTemplateLiteral(src []byte, i, end int) (int, bool) {
 			j += 2
 			continue
 		case '`':
-			return j + 1, true
+			return j + 1, skipOK
 		case '$':
 			if j+1 < end && src[j+1] == '{' {
-				next, ok := skipBraced(src, j+2, end)
-				if !ok {
-					return end, false
+				next, st := skipBracedDepth(src, j+2, end, depth+1)
+				if st != skipOK {
+					return end, st
 				}
 				j = next
 				continue
@@ -115,34 +140,34 @@ func skipTemplateLiteral(src []byte, i, end int) (int, bool) {
 		}
 		j++
 	}
-	return end, false
+	return end, skipUnterminated
 }
 
-// skipBraced skips JavaScript code until the '}' that closes an already
+// skipBracedDepth skips JavaScript code until the '}' that closes an already
 // opened brace and returns the offset just past it.
-func skipBraced(src []byte, i, end int) (int, bool) {
-	depth := 1
+func skipBracedDepth(src []byte, i, end, depth int) (int, skipStatus) {
+	braces := 1
 	j := i
 	for j < end {
-		if next, ok := skipNonCode(src, j, end); next != j {
-			if !ok {
-				return end, false
+		if next, st := skipNonCodeDepth(src, j, end, depth); next != j || st != skipOK {
+			if st != skipOK {
+				return end, st
 			}
 			j = next
 			continue
 		}
 		switch src[j] {
 		case '{':
-			depth++
+			braces++
 		case '}':
-			depth--
-			if depth == 0 {
-				return j + 1, true
+			braces--
+			if braces == 0 {
+				return j + 1, skipOK
 			}
 		}
 		j++
 	}
-	return end, false
+	return end, skipUnterminated
 }
 
 // skipRegexLiteral skips a regular expression literal starting at '/'.
