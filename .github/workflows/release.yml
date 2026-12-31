@@ -1,0 +1,260 @@
+# Tag-triggered binary release for eshu-local.
+#
+# Pushing `vX.Y.Z` (or `vX.Y.Z-prerelease`) builds release binaries for
+# linux/amd64, linux/arm64, darwin/arm64, and darwin/amd64, generates an
+# SPDX SBOM and SHA256SUMS manifest, signs release artifacts with keyless
+# Cosign (Sigstore OIDC) and SLSA build-provenance attestations, verifies
+# every signature and attestation, and publishes a GitHub Release.
+#
+# Fork safety mirrors ci.yml: minimal top-level contents: read permissions,
+# no secrets beyond GITHUB_TOKEN, all third-party actions pinned by 40-hex
+# commit SHA, no pull_request trigger, and timeout-minutes on every job.
+
+name: release
+
+on:
+  push:
+    tags:
+      - 'v[0-9]*'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build ${{ matrix.artifact_name }} (${{ matrix.os }})
+    timeout-minutes: 30
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+    strategy:
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            goos: linux
+            goarch: amd64
+            artifact_name: eshu-local-linux-x86_64
+            cc: gcc
+            cgo_cflags: "-O2 -g -std=gnu17"
+            native: true
+          - os: ubuntu-24.04
+            goos: linux
+            goarch: arm64
+            artifact_name: eshu-local-linux-arm64
+            cc: aarch64-linux-gnu-gcc
+            cgo_cflags: "-O2 -g -std=gnu17"
+            native: false
+          - os: macos-latest
+            goos: darwin
+            goarch: arm64
+            artifact_name: eshu-local-macos-arm64
+            cc: ""
+            cgo_cflags: "-O2 -g -std=gnu17"
+            native: true
+          - os: macos-latest
+            goos: darwin
+            goarch: amd64
+            artifact_name: eshu-local-macos-x86_64
+            cc: ""
+            cgo_cflags: "-O2 -g -std=gnu17"
+            native: false
+    steps:
+      - name: Validate release tag shape
+        if: github.ref_type == 'tag'
+        run: |
+          if ! [[ "${GITHUB_REF_NAME}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "Refusing to release from tag '${GITHUB_REF_NAME}': want vX.Y.Z with an optional -prerelease suffix" >&2
+            exit 1
+          fi
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Require tag to point at protected main head
+        if: github.ref_type == 'tag'
+        env:
+          TAG_NAME: ${{ github.ref_name }}
+          TAG_COMMIT: ${{ github.sha }}
+        run: |
+          git fetch origin main --quiet
+          main_head="$(git rev-parse origin/main)"
+          if [[ "${TAG_COMMIT}" != "${main_head}" ]]; then
+            echo "tag '${TAG_NAME}' points at ${TAG_COMMIT}, not the protected main head ${main_head}" >&2
+            exit 1
+          fi
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Install Linux arm64 cross-compiler
+        if: matrix.goos == 'linux' && matrix.goarch == 'arm64'
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq gcc-aarch64-linux-gnu
+      - name: Build release binary
+        env:
+          CGO_ENABLED: "1"
+          CGO_CFLAGS: ${{ matrix.cgo_cflags }}
+          CC: ${{ matrix.cc }}
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+        run: |
+          mkdir -p dist
+          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            VERSION="${GITHUB_REF_NAME}"
+          else
+            VERSION="${GITHUB_SHA::12}"
+          fi
+          go build -trimpath \
+            -ldflags="-s -w -buildid= -X github.com/eshu-hq/eshu-sdk/runtimecontract/buildinfo.Version=${VERSION}" \
+            -o "dist/${{ matrix.artifact_name }}" ./cmd/eshu-local
+          test -s "dist/${{ matrix.artifact_name }}"
+          if [[ "${{ matrix.native }}" == "true" ]]; then
+            "./dist/${{ matrix.artifact_name }}" version
+          else
+            meta="$(go version -m "dist/${{ matrix.artifact_name }}")"
+            echo "${meta}" | grep -q "GOOS=${{ matrix.goos }}" || { echo "missing GOOS=${{ matrix.goos }}"; exit 1; }
+            echo "${meta}" | grep -q "GOARCH=${{ matrix.goarch }}" || { echo "missing GOARCH=${{ matrix.goarch }}"; exit 1; }
+            if command -v file >/dev/null 2>&1; then
+              file "dist/${{ matrix.artifact_name }}"
+            fi
+          fi
+      - name: Upload binary artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.artifact_name }}
+          path: dist/${{ matrix.artifact_name }}
+          if-no-files-found: error
+
+  release:
+    name: Sign and Publish GitHub Release
+    needs: [build]
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    timeout-minutes: 20
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - name: Validate release tag shape
+        run: |
+          if ! [[ "${GITHUB_REF_NAME}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "Refusing to release from tag '${GITHUB_REF_NAME}': want vX.Y.Z with an optional -prerelease suffix" >&2
+            exit 1
+          fi
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Require tag to point at protected main head
+        env:
+          TAG_NAME: ${{ github.ref_name }}
+          TAG_COMMIT: ${{ github.sha }}
+        run: |
+          git fetch origin main --quiet
+          main_head="$(git rev-parse origin/main)"
+          if [[ "${TAG_COMMIT}" != "${main_head}" ]]; then
+            echo "tag '${TAG_NAME}' points at ${TAG_COMMIT}, not the protected main head ${main_head}" >&2
+            exit 1
+          fi
+      - name: Download binary artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: artifacts
+      - name: Prepare release directory
+        run: mkdir -p release
+      - name: Generate SPDX SBOM
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        with:
+          path: .
+          format: spdx-json
+          output-file: release/eshu-local-sbom.spdx.json
+          upload-artifact: false
+      - name: Stage release assets and SHA256SUMS
+        run: |
+          cp artifacts/eshu-local-linux-x86_64/eshu-local-linux-x86_64 release/
+          cp artifacts/eshu-local-linux-arm64/eshu-local-linux-arm64 release/
+          cp artifacts/eshu-local-macos-arm64/eshu-local-macos-arm64 release/
+          cp artifacts/eshu-local-macos-x86_64/eshu-local-macos-x86_64 release/
+          (cd release && sha256sum \
+            eshu-local-linux-x86_64 \
+            eshu-local-linux-arm64 \
+            eshu-local-macos-arm64 \
+            eshu-local-macos-x86_64 \
+            eshu-local-sbom.spdx.json > SHA256SUMS)
+          cat release/SHA256SUMS
+      - name: Install cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      - name: Sign release artifacts (keyless Cosign)
+        run: |
+          for f in \
+            release/eshu-local-linux-x86_64 \
+            release/eshu-local-linux-arm64 \
+            release/eshu-local-macos-arm64 \
+            release/eshu-local-macos-x86_64 \
+            release/SHA256SUMS \
+            release/eshu-local-sbom.spdx.json; do
+            cosign sign-blob --yes --bundle "${f}.sigstore.json" "${f}"
+          done
+      - name: Verify Cosign signatures
+        env:
+          CERTIFICATE_IDENTITY: https://github.com/${{ github.workflow_ref }}
+        run: |
+          for f in \
+            release/eshu-local-linux-x86_64 \
+            release/eshu-local-linux-arm64 \
+            release/eshu-local-macos-arm64 \
+            release/eshu-local-macos-x86_64 \
+            release/SHA256SUMS \
+            release/eshu-local-sbom.spdx.json; do
+            cosign verify-blob \
+              --bundle "${f}.sigstore.json" \
+              --certificate-identity "${CERTIFICATE_IDENTITY}" \
+              --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
+              "${f}"
+          done
+      - name: Generate build provenance attestation
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: release/eshu-local-linux-x86_64,release/eshu-local-linux-arm64,release/eshu-local-macos-arm64,release/eshu-local-macos-x86_64,release/SHA256SUMS,release/eshu-local-sbom.spdx.json
+      - name: Verify provenance attestations
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for f in \
+            release/eshu-local-linux-x86_64 \
+            release/eshu-local-linux-arm64 \
+            release/eshu-local-macos-arm64 \
+            release/eshu-local-macos-x86_64 \
+            release/SHA256SUMS \
+            release/eshu-local-sbom.spdx.json; do
+            gh attestation verify "$f" -R "${GITHUB_REPOSITORY}"
+          done
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
+        with:
+          files: |
+            release/eshu-local-linux-x86_64
+            release/eshu-local-linux-x86_64.sigstore.json
+            release/eshu-local-linux-arm64
+            release/eshu-local-linux-arm64.sigstore.json
+            release/eshu-local-macos-arm64
+            release/eshu-local-macos-arm64.sigstore.json
+            release/eshu-local-macos-x86_64
+            release/eshu-local-macos-x86_64.sigstore.json
+            release/SHA256SUMS
+            release/SHA256SUMS.sigstore.json
+            release/eshu-local-sbom.spdx.json
+            release/eshu-local-sbom.spdx.json.sigstore.json
+          draft: false
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          generate_release_notes: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
