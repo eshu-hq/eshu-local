@@ -27,6 +27,40 @@ func worktreeInProgressMetaKey(worktreeID string) string {
 	return "worktree_in_progress:" + worktreeID
 }
 
+const astroRegionScopeVersion = "2"
+
+func astroRegionScopeVersionMetaKey(worktreeID string) string {
+	return "astro_region_scope_version:" + worktreeID
+}
+
+func (s *Store) needsAstroRegionReextract(ctx context.Context, worktreeID string) (bool, error) {
+	var val string
+	err := s.reader.QueryRowContext(
+		ctx,
+		`SELECT value FROM meta WHERE key = ?`,
+		astroRegionScopeVersionMetaKey(worktreeID),
+	).Scan(&val)
+	if errors.Is(err, sql.ErrNoRows) {
+		return true, nil
+	}
+	if err != nil {
+		return false, s.wrapDBErr("read astro region scope version", err)
+	}
+	return val != astroRegionScopeVersion, nil
+}
+
+func upsertAstroRegionScopeVersionTx(ctx context.Context, tx *sql.Tx, worktreeID string) error {
+	if _, err := tx.ExecContext(
+		ctx,
+		`INSERT INTO meta(key, value) VALUES (?, ?)
+		 ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+		astroRegionScopeVersionMetaKey(worktreeID), astroRegionScopeVersion,
+	); err != nil {
+		return fmt.Errorf("upsert astro region scope version: %w", err)
+	}
+	return nil
+}
+
 func upsertWorktreeInProgressTx(ctx context.Context, tx *sql.Tx, worktreeID string, inProgress bool) error {
 	val := "0"
 	if inProgress {

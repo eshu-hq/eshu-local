@@ -181,6 +181,9 @@ func insertParsedFilesTx(
 			return insErr
 		}
 	}
+	if err := insertAstroRegionsTx(ctx, tx, worktreeID, parsed); err != nil {
+		return err
+	}
 	return insertRegionBlockersTx(ctx, tx, worktreeID, parsed)
 }
 
@@ -374,6 +377,11 @@ func reResolveBatch(
 	if err != nil {
 		return err
 	}
+	astroNodeRegions, err := attachAstroRegionsForBatch(ctx, tx, worktreeID, batch, fileMeta, refsByPath)
+	if err != nil {
+		return err
+	}
+	baseRctx.astroNodeRegions = astroNodeRegions
 	reachableBarrels := collectReachableBarrelFiles(batch, fileMeta, refsByPath, *baseRctx)
 	expandBarrelTargetNames(targetNamesSet, baseRctx.barrelReexports, reachableBarrels)
 	candsByName, err := loadCandidatesForNames(ctx, tx, worktreeID, sortedMapKeys(targetNamesSet))
@@ -402,6 +410,7 @@ func reResolveBatch(
 		}
 	}
 	baseRctx.candidatesByName = nil
+	baseRctx.astroNodeRegions = nil
 	clear(baseRctx.barrelHopCache)
 	return nil
 }

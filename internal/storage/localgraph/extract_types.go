@@ -28,6 +28,7 @@ type extractedNode struct {
 	Signature  string
 	Receiver   string
 	ModulePath string
+	Region     string
 }
 
 type extractedRawRef struct {
@@ -37,6 +38,7 @@ type extractedRawRef struct {
 	TargetName string
 	Qualifier  string
 	Line       int
+	Region     string
 }
 
 type extractedFile struct {
@@ -161,6 +163,7 @@ func dedupRawRefs(refs []extractedRawRef) []extractedRawRef {
 		targetName string
 		qualifier  string
 		line       int
+		region     string
 	}
 	seen := make(map[key]struct{}, len(refs))
 	out := make([]extractedRawRef, 0, len(refs))
@@ -174,6 +177,7 @@ func dedupRawRefs(refs []extractedRawRef) []extractedRawRef {
 			targetName: r.TargetName,
 			qualifier:  r.Qualifier,
 			line:       r.Line,
+			region:     r.Region,
 		}
 		if _, dup := seen[k]; dup {
 			continue
@@ -288,25 +292,49 @@ func extractionLanguage(lang string) string {
 	return lang
 }
 
-// extractAstroFile indexes an Astro component: its frontmatter and client
-// <script> regions run through the TypeScript extractor on a line-preserving
-// masked buffer (so lines are the original .astro lines), the file gets one
+// extractAstroFile indexes an Astro component: each frontmatter and client
+// <script> region runs individually through the TypeScript extractor on a
+// line-preserving masked buffer (so lines are original .astro lines and every
+// declaration/ref carries its originating region ID), the file gets one
 // component node named after its stem, template refs are attributed to that
-// node, and unanalyzable regions become region blockers.
+// node in RegionTemplate, and unanalyzable regions become region blockers.
 func extractAstroFile(base extractedFile, src []byte) extractedFile {
 	doc := astro.Parse(src)
-	code := doc.CodeSource(src)
-	host := base
-	host.Language = astroHostLanguage
-	var out extractedFile
-	if base.Extractor == ExtractorTreeSitter {
-		out = extractTreeSitterFile(host, code)
-	} else {
-		out = extractLexicalFile(host, code)
-	}
+	out := base
 	out.Language = astroLanguage
-	for i := range out.Nodes {
-		out.Nodes[i].Language = astroLanguage
+	if base.Extractor != ExtractorTreeSitter {
+		out.Extractor = ExtractorLexical
+	}
+	seenUIDs := make(map[string]int)
+	for _, r := range doc.Regions {
+		regionCode := r.CodeSource(src)
+		host := base
+		host.Language = astroHostLanguage
+		var part extractedFile
+		if base.Extractor == ExtractorTreeSitter {
+			part = extractTreeSitterFile(host, regionCode)
+		} else {
+			part = extractLexicalFile(host, regionCode)
+		}
+		if part.SyntaxErrorLine > 0 && (out.SyntaxErrorLine == 0 || part.SyntaxErrorLine < out.SyntaxErrorLine) {
+			out.SyntaxErrorLine = part.SyntaxErrorLine
+		}
+		remap := remapAstroRegionUIDs(part.Nodes, r.ID, seenUIDs)
+		out.Nodes = append(out.Nodes, part.Nodes...)
+		for i := range part.RawRefs {
+			if mapped, ok := remap[part.RawRefs[i].SourceUID]; ok {
+				part.RawRefs[i].SourceUID = mapped
+			}
+			part.RawRefs[i].Region = r.ID
+		}
+		out.RawRefs = append(out.RawRefs, part.RawRefs...)
+		if out.Extractor == ExtractorLexical {
+			for _, ref := range astroRegionTopLevelRefs(r, regionCode, part.Nodes) {
+				if raw, ok := astroRawRef(ref, fileModuleUID(base.Path), base.Path, nil, r.ID); ok {
+					out.RawRefs = append(out.RawRefs, raw)
+				}
+			}
+		}
 	}
 
 	callerUID := fileModuleUID(base.Path)
@@ -320,18 +348,14 @@ func extractAstroFile(base extractedFile, src []byte) extractedFile {
 		callerUID = node.UID
 	}
 
-	refs := doc.TemplateRefs
-	if out.Extractor == ExtractorLexical {
-		refs = append(refs, astroTopLevelRefs(doc, code, out.Nodes)...)
-	}
 	imports := make(map[string]string)
 	for _, r := range out.RawRefs {
-		if r.EdgeKind == EdgeKindImports && r.Qualifier != "" {
+		if r.EdgeKind == EdgeKindImports && r.Qualifier != "" && r.Region == astro.RegionFrontmatter {
 			imports[r.Qualifier] = r.TargetName
 		}
 	}
-	for _, r := range refs {
-		if raw, ok := astroRawRef(r, callerUID, base.Path, imports); ok {
+	for _, r := range doc.TemplateRefs {
+		if raw, ok := astroRawRef(r, callerUID, base.Path, imports, astro.RegionTemplate); ok {
 			out.RawRefs = append(out.RawRefs, raw)
 		}
 	}
@@ -369,11 +393,11 @@ func astroComponentNode(f extractedFile) (extractedNode, bool) {
 	}, true
 }
 
-// astroTopLevelRefs scans code-region lines outside every extracted
+// astroRegionTopLevelRefs scans one region's lines outside every extracted
 // declaration. The lexical extractor only scans declaration bodies, so this
 // keeps top-level calls such as addEventListener('click', hideBadge) in
-// parity with the tree-sitter path.
-func astroTopLevelRefs(doc astro.Document, code []byte, nodes []extractedNode) []astro.Ref {
+// parity with the tree-sitter path while preserving the originating region.
+func astroRegionTopLevelRefs(r astro.Region, code []byte, nodes []extractedNode) []astro.Ref {
 	lineCount := countLines(code)
 	covered := make([]bool, lineCount+2)
 	for _, n := range nodes {
@@ -391,36 +415,34 @@ func astroTopLevelRefs(doc astro.Document, code []byte, nodes []extractedNode) [
 		}
 	}
 	var refs []astro.Ref
-	for _, r := range doc.Regions {
-		runStart := -1
-		for line := r.StartLine; line <= r.EndLine && line <= len(starts); line++ {
-			lineOff := max(r.Start, starts[line-1])
-			if covered[line] {
-				if runStart >= 0 {
-					refs = append(refs, astro.ScanCode(code, runStart, lineOff)...)
-					runStart = -1
-				}
-				continue
+	runStart := -1
+	for line := r.StartLine; line <= r.EndLine && line <= len(starts); line++ {
+		lineOff := max(r.Start, starts[line-1])
+		if covered[line] {
+			if runStart >= 0 {
+				refs = append(refs, astro.ScanCode(code, runStart, lineOff)...)
+				runStart = -1
 			}
-			if runStart < 0 {
-				runStart = lineOff
-			}
+			continue
 		}
-		if runStart >= 0 && runStart < r.End {
-			refs = append(refs, astro.ScanCode(code, runStart, r.End)...)
+		if runStart < 0 {
+			runStart = lineOff
 		}
+	}
+	if runStart >= 0 && runStart < r.End {
+		refs = append(refs, astro.ScanCode(code, runStart, r.End)...)
 	}
 	return refs
 }
 
-// astroRawRef converts one template ref into a raw ref. Component tags are
-// CALLS (rendering invokes the component); a tag whose default import comes
-// from another .astro file targets that file's component name and keeps the
-// local alias as the import qualifier.
-func astroRawRef(r astro.Ref, sourceUID, relPath string, imports map[string]string) (extractedRawRef, bool) {
+// astroRawRef converts one template or top-level ref into a raw ref tagged
+// with its originating region. Component tags are CALLS (rendering invokes
+// the component); a tag whose default import comes from another .astro file
+// targets that file's component name and keeps the local alias as qualifier.
+func astroRawRef(r astro.Ref, sourceUID, relPath string, imports map[string]string, region string) (extractedRawRef, bool) {
 	raw := extractedRawRef{
 		SourceUID: sourceUID, SourcePath: relPath, EdgeKind: EdgeKindCalls,
-		TargetName: r.Name, Qualifier: r.Qualifier, Line: r.Line,
+		TargetName: r.Name, Qualifier: r.Qualifier, Line: r.Line, Region: region,
 	}
 	switch r.Kind {
 	case astro.RefComponent:

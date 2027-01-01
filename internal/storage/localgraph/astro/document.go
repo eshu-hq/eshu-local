@@ -13,6 +13,9 @@ const (
 	// RegionScript is the body of a client-side <script> element whose
 	// language is JavaScript or TypeScript.
 	RegionScript = "script"
+	// RegionTemplate names references extracted from HTML template markup and
+	// template expressions outside frontmatter and <script> blocks.
+	RegionTemplate = "template"
 )
 
 // Ref kinds classify template references found outside code regions.
@@ -35,16 +38,40 @@ const (
 	ReasonUnclosedComment           = "unclosed_comment"
 	ReasonUnclosedExpression        = "unclosed_expression"
 	ReasonScriptInExpression        = "script_in_expression"
+	ReasonExcessiveNesting          = "excessive_nesting"
 )
 
 // Region is one analyzable JavaScript/TypeScript region. Start and End are
-// byte offsets of the code content, End exclusive.
+// byte offsets of the code content, End exclusive. ID uniquely identifies the
+// region within its file ("frontmatter", "script:0", "script:1", ...).
 type Region struct {
 	Kind      string
+	ID        string
 	Start     int
 	End       int
 	StartLine int
 	EndLine   int
+}
+
+// Scope maps a region identifier ("frontmatter", "template", "script:0", ...)
+// to its Astro runtime scope. Frontmatter and template expressions share the
+// server scope; each <script> block has its own isolated scope.
+func Scope(region string) string {
+	switch region {
+	case "":
+		return ""
+	case RegionFrontmatter, RegionTemplate:
+		return RegionFrontmatter
+	default:
+		return region
+	}
+}
+
+// SameScope reports whether two Astro region identifiers share the same
+// runtime scope.
+func SameScope(a, b string) bool {
+	sa, sb := Scope(a), Scope(b)
+	return sa != "" && sa == sb
 }
 
 // Ref is one template reference. Line is the 1-based source line.
@@ -103,11 +130,35 @@ func (d Document) CodeSource(src []byte) []byte {
 	return out
 }
 
+// CodeSource returns a copy of src with the same length and line structure in
+// which every byte outside r is a space (newlines are kept) and a ';' is
+// written just after r.End so r parses as a standalone JavaScript/TypeScript
+// program whose line numbers equal the .astro lines.
+func (r Region) CodeSource(src []byte) []byte {
+	out := make([]byte, len(src))
+	for i, c := range src {
+		if c == '\n' {
+			out[i] = '\n'
+		} else {
+			out[i] = ' '
+		}
+	}
+	if r.Start >= 0 && r.End <= len(src) && r.Start <= r.End {
+		copy(out[r.Start:r.End], src[r.Start:r.End])
+		if r.End < len(out) && out[r.End] != '\n' {
+			out[r.End] = ';'
+		}
+	}
+	return out
+}
+
 type parser struct {
-	src   []byte
-	lines lineIndex
-	doc   Document
-	refs  *[]Ref
+	src           []byte
+	lines         lineIndex
+	doc           Document
+	refs          *[]Ref
+	scriptCount   int
+	depthExceeded bool
 }
 
 // Parse splits an .astro source file into frontmatter and script code
@@ -184,7 +235,7 @@ func (p *parser) parseFrontmatter() (int, bool) {
 			}
 			if hasPrefixAt(src, k, "---") {
 				p.doc.Regions = append(p.doc.Regions, Region{
-					Kind: RegionFrontmatter, Start: start, End: k,
+					Kind: RegionFrontmatter, ID: RegionFrontmatter, Start: start, End: k,
 					StartLine: p.lines.lineAt(start), EndLine: p.lines.lineAt(k),
 				})
 				return k + 3, true
@@ -192,8 +243,13 @@ func (p *parser) parseFrontmatter() (int, bool) {
 			j = k
 			continue
 		}
-		if next, ok := skipNonCode(src, j, n); next != j {
-			if !ok {
+		if next, st := skipNonCode(src, j, n); next != j || st != skipOK {
+			if st == skipTooDeep {
+				p.depthExceeded = true
+				p.diag(ReasonExcessiveNesting, j, "template literal nesting exceeds maximum depth of %d", maxTemplateLiteralDepth)
+				return n, false
+			}
+			if st != skipOK {
 				break
 			}
 			j = next

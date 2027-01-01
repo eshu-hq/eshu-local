@@ -5,6 +5,7 @@ package astro
 
 import (
 	"bytes"
+	"strconv"
 	"strings"
 )
 
@@ -35,7 +36,9 @@ func (p *parser) scanTemplate(i, end int) {
 		case '{':
 			next, ok := p.scanJS(i+1, end, true)
 			if !ok {
-				p.diag(ReasonUnclosedExpression, i, "template expression opened with { is never closed")
+				if !p.depthExceeded {
+					p.diag(ReasonUnclosedExpression, i, "template expression opened with { is never closed")
+				}
 				return
 			}
 			i = next
@@ -65,7 +68,9 @@ func (p *parser) scanAngle(i, end int) (int, bool) {
 	}
 	tag, ok := p.parseOpenTag(i, end)
 	if !ok {
-		p.diag(ReasonMalformedTag, i, "<%s> start tag is never closed with >", tag.name)
+		if !p.depthExceeded {
+			p.diag(ReasonMalformedTag, i, "<%s> start tag is never closed with >", tag.name)
+		}
 		return end, false
 	}
 	p.recordComponent(tag)
@@ -171,7 +176,13 @@ func (p *parser) parseAttribute(tag *openTag, j, end int) (int, bool) {
 		tag.attrs[name] = "{}"
 		return p.scanJS(k+1, end, true)
 	case '`':
-		return skipTemplateLiteral(src, k, end)
+		next, st := skipTemplateLiteral(src, k, end)
+		if st == skipTooDeep {
+			p.depthExceeded = true
+			p.diag(ReasonExcessiveNesting, k, "template literal nesting exceeds maximum depth of %d", maxTemplateLiteralDepth)
+			return end, false
+		}
+		return next, st == skipOK
 	default:
 		vs := k
 		for k < end && !isSpace(src[k]) && src[k] != '>' {
@@ -248,8 +259,10 @@ func (p *parser) scanScript(tag openTag, end int) (int, bool) {
 	if len(bytes.TrimSpace(p.src[tag.end:closeIdx])) == 0 {
 		return next, true
 	}
+	id := RegionScript + ":" + strconv.Itoa(p.scriptCount)
+	p.scriptCount++
 	p.doc.Regions = append(p.doc.Regions, Region{
-		Kind: RegionScript, Start: tag.end, End: closeIdx,
+		Kind: RegionScript, ID: id, Start: tag.end, End: closeIdx,
 		StartLine: p.lines.lineAt(tag.end), EndLine: p.lines.lineAt(closeIdx),
 	})
 	return next, true
