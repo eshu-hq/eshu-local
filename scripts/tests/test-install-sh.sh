@@ -175,14 +175,19 @@ cp -R "${valid_dir}" "${malformed_dir}"
 printf 'deadbeef  eshu-local-linux-x86_64\n' >"${malformed_dir}/SHA256SUMS"
 malformed_dest="${work_dir}/install-malformed"
 malformed_tmp="${work_dir}/tmp-malformed"
+malformed_err="${work_dir}/err-malformed.txt"
 mkdir -p "${malformed_tmp}"
 if TMPDIR="${malformed_tmp}" \
   ESHU_LOCAL_OS=Linux \
   ESHU_LOCAL_ARCH=x86_64 \
   ESHU_LOCAL_INSTALL_DIR="${malformed_dest}" \
   ESHU_LOCAL_RELEASE_BASE_URL="file://${malformed_dir}" \
-  sh "${install_script}" >/dev/null 2>&1; then
+  sh "${install_script}" >"${malformed_err}" 2>&1; then
   fail "expected malformed short-hex SHA256SUMS entry to fail"
+fi
+if ! awk '/missing or invalid in SHA256SUMS/ { found=1 } END { exit !found }' "${malformed_err}"; then
+  cat "${malformed_err}" >&2
+  fail "expected malformed SHA256SUMS entry to report missing or invalid in SHA256SUMS"
 fi
 assert_no_installed_binary "${malformed_dest}"
 if [[ -n "$(ls -A "${malformed_tmp}")" ]]; then
@@ -193,12 +198,17 @@ dup_dir="${work_dir}/release-dup"
 cp -R "${valid_dir}" "${dup_dir}"
 cat "${valid_dir}/SHA256SUMS" >>"${dup_dir}/SHA256SUMS"
 dup_dest="${work_dir}/install-dup"
+dup_err="${work_dir}/err-dup.txt"
 if ESHU_LOCAL_OS=Linux \
   ESHU_LOCAL_ARCH=x86_64 \
   ESHU_LOCAL_INSTALL_DIR="${dup_dest}" \
   ESHU_LOCAL_RELEASE_BASE_URL="file://${dup_dir}" \
-  sh "${install_script}" >/dev/null 2>&1; then
+  sh "${install_script}" >"${dup_err}" 2>&1; then
   fail "expected duplicate SHA256SUMS entry to fail"
+fi
+if ! awk '/missing or invalid in SHA256SUMS/ { found=1 } END { exit !found }' "${dup_err}"; then
+  cat "${dup_err}" >&2
+  fail "expected duplicate SHA256SUMS entry to report missing or invalid in SHA256SUMS"
 fi
 assert_no_installed_binary "${dup_dest}"
 
@@ -240,5 +250,76 @@ fi
 if ! awk '/^REPO_SLUG="eshu-hq\/eshu-local"$/ { found=1 } END { exit !found }' "${install_script}"; then
   fail "scripts/install.sh REPO_SLUG must target eshu-hq/eshu-local"
 fi
+
+# Exercise the real GitHub release URL builder for both pinned and latest
+# installs using a stub curl first on PATH (no network required).
+stub_bin="${work_dir}/stub-bin"
+mkdir -p "${stub_bin}"
+cat >"${stub_bin}/curl" <<'STUBEOF'
+#!/usr/bin/env bash
+set -euo pipefail
+out=""
+url=""
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    -o)
+      out="$2"
+      shift 2
+      ;;
+    -*)
+      shift
+      ;;
+    *)
+      url="$1"
+      shift
+      ;;
+  esac
+done
+printf '%s\n' "${url}" >>"${STUB_CURL_LOG}"
+asset="${url##*/}"
+if [[ ! -f "${STUB_FIXTURE_DIR}/${asset}" ]]; then
+  exit 22
+fi
+cp "${STUB_FIXTURE_DIR}/${asset}" "${out}"
+STUBEOF
+chmod +x "${stub_bin}/curl"
+
+check_release_urls() {
+  local version="$1"
+  local want_prefix="$2"
+  local tag_label="${version:-latest}"
+  local url_log="${work_dir}/urls-${tag_label}.log"
+  local dest="${work_dir}/install-url-${tag_label}"
+  local out_file="${work_dir}/out-url-${tag_label}.txt"
+  : >"${url_log}"
+
+  if ! env -u ESHU_LOCAL_RELEASE_BASE_URL \
+    PATH="${stub_bin}:${PATH}" \
+    STUB_CURL_LOG="${url_log}" \
+    STUB_FIXTURE_DIR="${valid_dir}" \
+    ESHU_LOCAL_OS=Linux \
+    ESHU_LOCAL_ARCH=x86_64 \
+    ESHU_LOCAL_VERSION="${version}" \
+    ESHU_LOCAL_INSTALL_DIR="${dest}" \
+    sh "${install_script}" >"${out_file}" 2>&1; then
+    cat "${out_file}" >&2
+    fail "stub-curl install failed for version=${tag_label}"
+  fi
+
+  local want_bin="${want_prefix}/eshu-local-linux-x86_64"
+  local want_sums="${want_prefix}/SHA256SUMS"
+  if ! awk -v u="${want_bin}" '$0 == u { found=1 } END { exit !found }' "${url_log}"; then
+    cat "${url_log}" >&2
+    fail "expected release binary URL ${want_bin}"
+  fi
+  if ! awk -v u="${want_sums}" '$0 == u { found=1 } END { exit !found }' "${url_log}"; then
+    cat "${url_log}" >&2
+    fail "expected release checksum URL ${want_sums}"
+  fi
+  [[ -x "${dest}/eshu-local" ]] || fail "expected executable binary for url test ${tag_label}"
+}
+
+check_release_urls "v0.1.0" "https://github.com/eshu-hq/eshu-local/releases/download/v0.1.0"
+check_release_urls "" "https://github.com/eshu-hq/eshu-local/releases/latest/download"
 
 printf 'PASS: scripts/tests/test-install-sh.sh\n'

@@ -138,7 +138,8 @@ make verify
 
 Runs the full local gate: `go vet`, `golangci-lint` (including formatting
 checks), `go mod tidy -diff`, unit and package tests with and without
-CGO, the race detector, and builds in both modes.
+CGO, the race detector, builds in both modes, `shellcheck`, and the
+offline `scripts/install.sh` test suite (`make install-test`).
 
 ## Documentation
 

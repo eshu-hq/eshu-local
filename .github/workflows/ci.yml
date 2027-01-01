@@ -66,6 +66,17 @@ jobs:
       - run: go test -count=1 ./...
       - run: go build ./cmd/eshu-local
 
+  install-test:
+    name: install-test
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Run shellcheck and installer test suite
+        run: |
+          shellcheck --version
+          make install-test
+
   docs-check:
     name: docs-check
     permissions:
