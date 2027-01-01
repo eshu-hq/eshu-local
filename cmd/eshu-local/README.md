@@ -2,6 +2,10 @@
 
 Zero-Docker embedded SQLite code-graph CLI.
 
+Install a release binary with `scripts/install.sh` (see the repository
+[README](../../README.md) Quickstart). Then run the commands below from a
+git worktree.
+
 Commands:
 
 - `eshu-local index` — index a worktree into the local SQLite code graph.

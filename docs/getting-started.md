@@ -4,6 +4,17 @@
 
 ## 1. Install or Build
 
+Install the SHA256-verified release binary (Linux and macOS, `x86_64` and `arm64`). No Docker, repository clone, or Go toolchain is required:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/eshu-hq/eshu-local/main/scripts/install.sh \
+  | ESHU_LOCAL_VERSION=v0.1.0 sh
+export PATH="$HOME/.local/bin:$PATH"
+eshu-local version
+```
+
+The installer downloads `eshu-local-<os>-<arch>` from GitHub Releases and refuses to install if `SHA256SUMS` does not match. Pin a different tag with `ESHU_LOCAL_VERSION`, or set `ESHU_LOCAL_INSTALL_DIR` to choose another destination.
+
 Build from source (Go 1.26+):
 
 ```sh
@@ -14,7 +25,7 @@ CGO_ENABLED=1 CGO_CFLAGS="-O2 -g -std=gnu17" go build -o eshu-local ./cmd/eshu-l
 CGO_ENABLED=0 go build -o eshu-local ./cmd/eshu-local
 ```
 
-Or download a signed release binary for Linux or macOS from GitHub Releases and verify its checksum (`SHA256SUMS`) and Sigstore bundle (`*.sigstore.json`).
+Release binaries are also published with a Sigstore bundle (`*.sigstore.json`) if you want to verify the signature yourself after download.
 
 ## 2. Index and Query a Worktree
 
@@ -58,6 +69,10 @@ Install lightweight `post-commit` and `post-checkout` git hooks so incremental r
 ```sh
 eshu-local hooks install              # Pass --dry-run to preview, --uninstall to remove
 ```
+
+## 5. Scale up to the org-scale Eshu stack
+
+`eshu-local` is the laptop path: one worktree, embedded SQLite, no servers. When a team needs shared search across many repositories, collectors, or a hosted API, deploy the org-scale stack from [eshu-deploy](https://github.com/eshu-hq/eshu-deploy). That stack stores the graph in PostgreSQL and Neo4j.
 
 ## Storage & Diagnostics
 

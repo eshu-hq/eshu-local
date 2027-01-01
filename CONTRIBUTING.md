@@ -21,6 +21,7 @@ Individual targets in [Makefile](Makefile):
 | `make test-nocgo` | `CGO_ENABLED=0 go test -count=1 ./...` | Pure-Go build and test suite without CGO |
 | `make race` | `CGO_ENABLED=1 CGO_CFLAGS="-O2 -g -std=gnu17" go test -race -count=1 ./...` | Race detector under CGO |
 | `make build` | CGO and non-CGO `go build ./...` | Binary and package compilation in both modes |
+| `make install-test` | `shellcheck` plus `bash scripts/tests/test-install-sh.sh` | SHA256-verified release installer, including fail-closed checksum and platform checks |
 
 ## CGO vs non-CGO builds
 
