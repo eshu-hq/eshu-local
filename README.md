@@ -12,15 +12,37 @@ Full documentation for the Eshu project lives at
 
 ## Quickstart
 
-From any git worktree (after building or downloading `eshu-local`):
+Install the SHA256-verified `eshu-local` binary for Linux or macOS
+(`x86_64` or `arm64`). This path needs no Docker, no second repository
+clone, and no Go toolchain:
 
 ```sh
-eshu-local index                      # Index the worktree into local SQLite
-eshu-local dead-code                  # Query exact dead code from the CLI
-eshu-local mcp                        # Serve the graph to coding agents over stdio MCP
+curl -fsSL https://raw.githubusercontent.com/eshu-hq/eshu-local/main/scripts/install.sh \
+  | ESHU_LOCAL_VERSION=v0.1.0 sh
+export PATH="$HOME/.local/bin:$PATH"
 ```
 
-See [docs/getting-started.md](docs/getting-started.md) for CGO/non-CGO builds, `--go-typecheck`/`--scip`, git hooks, and MCP client setup snippets.
+Then, from any git worktree:
+
+```sh
+cd /path/to/your/repo
+eshu-local index
+eshu-local dead-code
+eshu-local mcp
+```
+
+`eshu-local index` indexes the worktree into local SQLite, `eshu-local dead-code`
+lists dead-code candidates with a truth label (`derived` by default; on Go code
+with Go installed, `eshu-local dead-code --go-typecheck` can certify results
+`exact`), and `eshu-local mcp` serves the graph to coding agents over stdio
+MCP (JSON-RPC on stdin/stdout). Point a coding agent at `eshu-local mcp`, or
+generate a client snippet with `eshu-local hooks snippet --client claude`.
+
+Scale up when one laptop graph is no longer enough: clone
+[eshu-deploy](https://github.com/eshu-hq/eshu-deploy) and run the
+org-scale stack (PostgreSQL plus Neo4j) for shared, multi-repository
+search. See [docs/getting-started.md](docs/getting-started.md) for
+source builds, `--go-typecheck`/`--scip`, git hooks, and MCP snippets.
 
 ## How it works
 
@@ -57,9 +79,10 @@ Optional SCIP ingestion (`--scip`) and compiler-exact Go type checking
 - `eshu-local index` — index a worktree into the local SQLite code
   graph (incremental by default; accepts `--full`, `--scip`,
   `--go-typecheck`, `--json`, and `--quiet`).
-- `eshu-local dead-code` — evaluate per-scope exact dead code over
-  the local graph (accepts `--scope`, `--go-typecheck`, `--closed-world`,
-  `--include-generated`, `--limit`, `--offset`, and `--json`).
+- `eshu-local dead-code` — list per-scope dead-code candidates over
+  the local graph with a truth label (`derived` by default; `--go-typecheck`
+  can certify Go code `exact`; accepts `--scope`, `--go-typecheck`,
+  `--closed-world`, `--include-generated`, `--limit`, `--offset`, and `--json`).
 - `eshu-local mcp` — serve the local graph to coding agents over
   stdio MCP, refreshing the index automatically before tool calls
   (accepts `--surface`, `--shape`, `--compact`, and `--auto-index`).
@@ -92,13 +115,15 @@ working directory.
 | Via `eshu-cli` | Run `eshu local mcp` | Same embedded SQLite on your machine |
 | Hosted Eshu | Connect to a deployed Eshu stack | PostgreSQL plus Neo4j on servers |
 
-Use the standalone binary for the smallest footprint: build or install
+Use the standalone binary for the smallest footprint: install
 `eshu-local` and point your MCP client at `eshu-local mcp`. Use
 `eshu local mcp` through `eshu-cli` if you already drive the rest of
 Eshu from the `eshu` command; both launch the same in-process stdio
 server against the same embedded SQLite database. Hosted Eshu is the
 shared deployment for teams querying across many repositories and
-runtime systems in PostgreSQL and Neo4j.
+runtime systems in PostgreSQL and Neo4j. Start there when you need
+collectors, a shared graph, or queries that span more than one laptop
+worktree.
 
 ## Build
 
@@ -118,7 +143,8 @@ make verify
 
 Runs the full local gate: `go vet`, `golangci-lint` (including formatting
 checks), `go mod tidy -diff`, unit and package tests with and without
-CGO, the race detector, and builds in both modes.
+CGO, the race detector, builds in both modes, `shellcheck`, and the
+offline `scripts/install.sh` test suite (`make install-test`).
 
 ## Documentation
 
