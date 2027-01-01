@@ -15,13 +15,13 @@ eshu-local version
 
 The installer downloads `eshu-local-<os>-<arch>` from GitHub Releases and refuses to install if `SHA256SUMS` does not match. Pin a different tag with `ESHU_LOCAL_VERSION`, or set `ESHU_LOCAL_INSTALL_DIR` to choose another destination.
 
-Build from source (Go 1.26+):
+Build from source (Go 1.26+). Use the CGO build for tree-sitter AST extraction across 12+ languages, or the `CGO_ENABLED=0` pure-Go build (`go/ast` plus lexical fallback, no C compiler required):
 
 ```sh
-# Recommended: CGO build enables tree-sitter AST extraction for 12+ languages
 CGO_ENABLED=1 CGO_CFLAGS="-O2 -g -std=gnu17" go build -o eshu-local ./cmd/eshu-local
+```
 
-# Pure-Go alternative (no C compiler required; uses go/ast + lexical fallback)
+```sh
 CGO_ENABLED=0 go build -o eshu-local ./cmd/eshu-local
 ```
 
@@ -32,10 +32,12 @@ Release binaries are also published with a Sigstore bundle (`*.sigstore.json`) i
 Run from inside any git repository (or pass `--worktree /path/to/repo`):
 
 ```sh
-eshu-local index                      # Incremental SQLite index (add --full to rebuild)
-eshu-local dead-code --json           # Evaluate per-scope dead code over the local graph
-eshu-local mcp                        # Serve the graph to coding agents over stdio MCP
+eshu-local index
+eshu-local dead-code --json
+eshu-local mcp
 ```
+
+`eshu-local index` runs an incremental SQLite index (add `--full` to rebuild), `eshu-local dead-code --json` lists dead-code candidates with a truth label (`derived` by default), and `eshu-local mcp` serves the graph to coding agents over stdio MCP.
 
 For compiler-exact Go call edges and dead-code certification, add `--go-typecheck`:
 
@@ -64,10 +66,10 @@ By default `eshu-local mcp` exposes the `core_router` tool surface and refreshes
 
 ## 4. Keep the Index Fresh Automatically
 
-Install lightweight `post-commit` and `post-checkout` git hooks so incremental refreshes run automatically as you commit or switch branches:
+Install lightweight `post-commit` and `post-checkout` git hooks so incremental refreshes run automatically as you commit or switch branches (pass `--dry-run` to preview, `--uninstall` to remove):
 
 ```sh
-eshu-local hooks install              # Pass --dry-run to preview, --uninstall to remove
+eshu-local hooks install
 ```
 
 ## 5. Scale up to the org-scale Eshu stack

@@ -25,16 +25,18 @@ export PATH="$HOME/.local/bin:$PATH"
 Then, from any git worktree:
 
 ```sh
-eshu-local index                      # Index the worktree into local SQLite
-eshu-local dead-code                  # List dead-code candidates with a truth label
-eshu-local mcp                        # Serve the graph to coding agents over stdio MCP
+cd /path/to/your/repo
+eshu-local index
+eshu-local dead-code
+eshu-local mcp
 ```
 
-`eshu-local dead-code` reports `derived` by default; on Go code,
-`eshu-local dead-code --go-typecheck` can certify results `exact`.
-`eshu-local mcp` speaks JSON-RPC on stdin/stdout. Point a coding agent
-at that command, or generate a client snippet with
-`eshu-local hooks snippet --client claude`.
+`eshu-local index` indexes the worktree into local SQLite, `eshu-local dead-code`
+lists dead-code candidates with a truth label (`derived` by default; on Go code
+with Go installed, `eshu-local dead-code --go-typecheck` can certify results
+`exact`), and `eshu-local mcp` serves the graph to coding agents over stdio
+MCP (JSON-RPC on stdin/stdout). Point a coding agent at `eshu-local mcp`, or
+generate a client snippet with `eshu-local hooks snippet --client claude`.
 
 Scale up when one laptop graph is no longer enough: clone
 [eshu-deploy](https://github.com/eshu-hq/eshu-deploy) and run the
