@@ -26,10 +26,12 @@ Then, from any git worktree:
 
 ```sh
 eshu-local index                      # Index the worktree into local SQLite
-eshu-local dead-code                  # Query exact dead code from the CLI
+eshu-local dead-code                  # List dead-code candidates with a truth label
 eshu-local mcp                        # Serve the graph to coding agents over stdio MCP
 ```
 
+`eshu-local dead-code` reports `derived` by default; on Go code,
+`eshu-local dead-code --go-typecheck` can certify results `exact`.
 `eshu-local mcp` speaks JSON-RPC on stdin/stdout. Point a coding agent
 at that command, or generate a client snippet with
 `eshu-local hooks snippet --client claude`.
