@@ -79,9 +79,10 @@ Optional SCIP ingestion (`--scip`) and compiler-exact Go type checking
 - `eshu-local index` — index a worktree into the local SQLite code
   graph (incremental by default; accepts `--full`, `--scip`,
   `--go-typecheck`, `--json`, and `--quiet`).
-- `eshu-local dead-code` — evaluate per-scope exact dead code over
-  the local graph (accepts `--scope`, `--go-typecheck`, `--closed-world`,
-  `--include-generated`, `--limit`, `--offset`, and `--json`).
+- `eshu-local dead-code` — list per-scope dead-code candidates over
+  the local graph with a truth label (`derived` by default; `--go-typecheck`
+  can certify Go code `exact`; accepts `--scope`, `--go-typecheck`,
+  `--closed-world`, `--include-generated`, `--limit`, `--offset`, and `--json`).
 - `eshu-local mcp` — serve the local graph to coding agents over
   stdio MCP, refreshing the index automatically before tool calls
   (accepts `--surface`, `--shape`, `--compact`, and `--auto-index`).

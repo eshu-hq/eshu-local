@@ -260,13 +260,29 @@ cat >"${stub_bin}/curl" <<'STUBEOF'
 set -euo pipefail
 out=""
 url=""
+has_fail_flag=0
+has_proto_https=0
+has_tlsv12=0
 while [[ $# -gt 0 ]]; do
   case "$1" in
     -o)
       out="$2"
       shift 2
       ;;
+    --proto)
+      if [[ "${2:-}" == "=https" ]]; then
+        has_proto_https=1
+      fi
+      shift 2
+      ;;
+    --tlsv1.2)
+      has_tlsv12=1
+      shift
+      ;;
     -*)
+      if [[ "$1" == *"f"* ]]; then
+        has_fail_flag=1
+      fi
       shift
       ;;
     *)
@@ -275,6 +291,11 @@ while [[ $# -gt 0 ]]; do
       ;;
   esac
 done
+if [[ "${has_fail_flag}" -ne 1 || "${has_proto_https}" -ne 1 || "${has_tlsv12}" -ne 1 ]]; then
+  printf 'stub curl missing required TLS/fail flags (f=%d proto=%d tls12=%d)\n' \
+    "${has_fail_flag}" "${has_proto_https}" "${has_tlsv12}" >&2
+  exit 2
+fi
 printf '%s\n' "${url}" >>"${STUB_CURL_LOG}"
 asset="${url##*/}"
 if [[ ! -f "${STUB_FIXTURE_DIR}/${asset}" ]]; then

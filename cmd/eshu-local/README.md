@@ -9,7 +9,7 @@ git worktree.
 Commands:
 
 - `eshu-local index` — index a worktree into the local SQLite code graph.
-- `eshu-local dead-code` — evaluate per-scope exact dead code.
+- `eshu-local dead-code` — list per-scope dead-code candidates with a truth label (`derived` by default; `--go-typecheck` can certify Go code `exact`).
 - `eshu-local hooks install|snippet` — git auto-refresh hooks and MCP client snippets.
 - `eshu-local mcp` — in-process stdio MCP server via `eshu-mcp/localmcp` (auto-index refresh calls `localgraph.Store.IndexWorktree` in-process).
 - `eshu-local version` — print the version.
