@@ -136,12 +136,20 @@ func listCandidateWorktreeFiles(worktreeRoot string) ([]string, error) {
 		if err := cmd.Run(); err != nil {
 			return nil, fmt.Errorf("git ls-files %s: %w (%s)", worktreeRoot, err, strings.TrimSpace(stderr.String()))
 		}
+		ignoredTracked, err := listIgnoredTrackedFiles(ctx, worktreeRoot)
+		if err != nil {
+			return nil, err
+		}
 		var out []string
 		for _, entry := range bytes.Split(stdout.Bytes(), []byte{0}) {
 			if len(entry) == 0 {
 				continue
 			}
-			out = append(out, filepath.ToSlash(string(entry)))
+			rel := filepath.ToSlash(string(entry))
+			if ignoredTracked[rel] {
+				continue
+			}
+			out = append(out, rel)
 		}
 		sort.Strings(out)
 		return out, nil
@@ -173,6 +181,26 @@ func listCandidateWorktreeFiles(worktreeRoot string) ([]string, error) {
 	}
 	sort.Strings(out)
 	return out, nil
+}
+
+func listIgnoredTrackedFiles(ctx context.Context, worktreeRoot string) (map[string]bool, error) {
+	// #nosec G204 -- invokes fixed git ls-files against target worktreeRoot.
+	cmd := exec.CommandContext(ctx, "git", "-C", worktreeRoot, "ls-files", "-z", "--cached", "--ignored", "--exclude-standard")
+	cmd.Env = stripGitEnv(os.Environ())
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		return nil, fmt.Errorf("git ls-files --ignored %s: %w (%s)", worktreeRoot, err, strings.TrimSpace(stderr.String()))
+	}
+	ignored := make(map[string]bool)
+	for _, entry := range bytes.Split(stdout.Bytes(), []byte{0}) {
+		if len(entry) == 0 {
+			continue
+		}
+		ignored[filepath.ToSlash(string(entry))] = true
+	}
+	return ignored, nil
 }
 
 // AssertDiscoveryParity compares Oracle 1 ground truth against CLI `index --json`,
