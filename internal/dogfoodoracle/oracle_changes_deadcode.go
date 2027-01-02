@@ -254,8 +254,11 @@ type ExpectedGoFileScan struct {
 }
 
 // ScanExpectedGoBlockers independently scans a Go source file using go/scanner
-// (so directives inside raw or quoted string literals are NEVER false positives)
-// and go/parser + go/ast for import/struct-tag blockers.
+// (so directives inside raw or quoted string literals and trailing inline
+// comments are NEVER false positives) and go/parser + go/ast for language-level
+// import/struct-tag blockers (directives, reflect, unsafe, plugin, C,
+// templates, and encoding reflection; framework router-prefix lists are outside
+// this minimal oracle scanner).
 func ScanExpectedGoBlockers(relPath string, src []byte) ExpectedGoFileScan {
 	res := ExpectedGoFileScan{Path: relPath}
 	kinds := map[string]bool{}
@@ -263,10 +266,10 @@ func ScanExpectedGoBlockers(relPath string, src []byte) ExpectedGoFileScan {
 	fset := token.NewFileSet()
 	tokFile := fset.AddFile(relPath, fset.Base(), len(src))
 	var sc scanner.Scanner
-	sc.Init(tokFile, src, nil, scanner.ScanComments)
+	sc.Init(tokFile, src, func(token.Position, string) {}, scanner.ScanComments)
 	seenPackage := false
 	for {
-		_, tok, lit := sc.Scan()
+		pos, tok, lit := sc.Scan()
 		if tok == token.EOF {
 			break
 		}
@@ -274,12 +277,16 @@ func ScanExpectedGoBlockers(relPath string, src []byte) ExpectedGoFileScan {
 			seenPackage = true
 			continue
 		}
-		if tok != token.COMMENT {
+		if tok != token.COMMENT || !strings.HasPrefix(lit, "//") {
+			continue
+		}
+		standalone, atCol1 := oracleCommentPlacement(src, fset.PositionFor(pos, false).Offset)
+		if !standalone {
 			continue
 		}
 		trimmed := strings.TrimSpace(lit)
 		if !seenPackage {
-			if reGenHeader.MatchString(lit) {
+			if atCol1 && reGenHeader.MatchString(lit) {
 				res.Generated = true
 			}
 			if constraint.IsGoBuild(trimmed) || constraint.IsPlusBuild(trimmed) {
@@ -287,7 +294,7 @@ func ScanExpectedGoBlockers(relPath string, src []byte) ExpectedGoFileScan {
 			}
 		}
 		switch {
-		case strings.HasPrefix(trimmed, "//go:linkname ") || trimmed == "//go:linkname":
+		case strings.HasPrefix(trimmed, "//go:linkname ") || strings.HasPrefix(trimmed, "//go:linkname\t") || trimmed == "//go:linkname":
 			kinds[exactdeadcode.BlockerGoLinkname] = true
 		case strings.HasPrefix(trimmed, "//go:embed ") || strings.HasPrefix(trimmed, "//go:embed\t"):
 			kinds[exactdeadcode.BlockerGoEmbed] = true
@@ -328,6 +335,25 @@ func ScanExpectedGoBlockers(relPath string, src []byte) ExpectedGoFileScan {
 
 	res.BlockerKinds = sortedBoolKeys(kinds)
 	return res
+}
+
+func oracleCommentPlacement(src []byte, offset int) (standalone, atCol1 bool) {
+	if offset < 0 || offset > len(src) {
+		return false, false
+	}
+	lineStart := bytes.LastIndexByte(src[:offset], '\n') + 1
+	if lineStart == 0 && len(src) >= 3 && src[0] == 0xEF && src[1] == 0xBB && src[2] == 0xBF {
+		if offset < 3 {
+			return false, false
+		}
+		lineStart = 3
+	}
+	for _, b := range src[lineStart:offset] {
+		if b != ' ' && b != '\t' {
+			return false, false
+		}
+	}
+	return true, offset == lineStart
 }
 
 func astHasTaggedStruct(file *ast.File) bool {
