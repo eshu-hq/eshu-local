@@ -248,3 +248,91 @@ func TestPersist(t *testing.T) {
 		}
 	})
 }
+
+func TestAnalyzeGenericAndEmbeddedTestDoubleBridgeSoundness(t *testing.T) {
+	t.Parallel()
+
+	baseFiles := map[string]string{
+		"go.mod":         "module example.com/genembed\n\ngo 1.24\n",
+		"iface/iface.go": "package iface\n\ntype Store interface { Save() }\n",
+		"prod/prod.go": `package prod
+
+import "example.com/genembed/iface"
+
+func Persist(s iface.Store) {
+	if s != nil {
+		s.Save()
+	}
+}
+
+func prodHelperUsedByGenericFake() int  { return 11 }
+func prodHelperUsedByEmbeddedFake() int { return 22 }
+`,
+		"prod/prod_test.go": `package prod
+
+import "testing"
+
+type genFake[T any] struct{ v T }
+
+func (*genFake[T]) Save() { _ = prodHelperUsedByGenericFake() }
+
+type baseFake struct{}
+
+func (baseFake) Save() { _ = prodHelperUsedByEmbeddedFake() }
+
+type wrapFake struct{ baseFake }
+
+func TestGenericAndEmbeddedDoubles(t *testing.T) {
+	Persist(&genFake[int]{v: 1})
+	Persist(wrapFake{})
+}
+`,
+	}
+
+	mainGo := "package main\n\nimport \"example.com/genembed/prod\"\n\nfunc main() { prod.Persist(nil) }\n"
+	runBothModes(t, baseFiles, mainGo, func(t *testing.T, files map[string]string) {
+		t.Helper()
+		dir := t.TempDir()
+		writeFiles(t, dir, files)
+
+		res, err := Analyze(context.Background(), Options{WorktreeRoot: dir, IncludeTests: true})
+		if err != nil {
+			t.Fatalf("Analyze returned error: %v", err)
+		}
+		if len(res.Blockers) != 0 {
+			t.Fatalf("expected 0 blockers, got %+v", res.Blockers)
+		}
+		for _, e := range res.Edges {
+			if !isGoTestPath(e.SourcePath) && isGoTestPath(e.TargetPath) {
+				t.Errorf("unexpected prod -> *_test.go edge: %+v", e)
+			}
+		}
+
+		snap := buildExactDeadCodeSnapshotForTest(t, dir, res)
+		report := exactdeadcode.Evaluate(snap, exactdeadcode.Options{})
+		if report.Truth.Level != exactdeadcode.TruthExact {
+			t.Fatalf("Truth.Level = %q (blockers=%+v), want exact", report.Truth.Level, report.Analysis.ObservedBlockers)
+		}
+		for _, uid := range []string{
+			"prod/prod.go:function:prodHelperUsedByGenericFake",
+			"prod/prod.go:function:prodHelperUsedByEmbeddedFake",
+		} {
+			if hasCandidateUID(report.Dead, uid) {
+				t.Errorf("%s was falsely certified dead; dead=%+v", uid, report.Dead)
+			}
+			if !hasCandidateUID(report.TestOnlyConsumers, uid) {
+				t.Errorf("expected %s in TestOnlyConsumers, got %+v", uid, report.TestOnlyConsumers)
+			}
+		}
+
+		withTests := exactdeadcode.Evaluate(snap, exactdeadcode.Options{IncludeTests: true})
+		for _, uid := range []string{
+			"prod/prod_test.go:method:genFake.Save",
+			"prod/prod_test.go:method:baseFake.Save",
+		} {
+			if hasCandidateUID(withTests.Dead, uid) {
+				t.Errorf("%s was falsely certified dead under IncludeTests; dead=%+v", uid, withTests.Dead)
+			}
+		}
+	})
+}
