@@ -57,7 +57,7 @@ func (s *Store) applyParsedSingleTx(
 	counts extractorCounts,
 	isColdOrFull bool,
 	skippedPaths []string,
-	goModulePaths map[string]string,
+	goMods goModuleResolutionState,
 ) (incrementalTxResult, error) {
 	if err := upsertWorktreeRowTx(ctx, tx, id, headSHA, indexedAt); err != nil {
 		return incrementalTxResult{}, s.wrapDBErr("upsert worktree row", err)
@@ -114,9 +114,12 @@ func (s *Store) applyParsedSingleTx(
 			return incrementalTxResult{}, s.wrapDBErr("find affected caller paths", err)
 		}
 		affectedCallers = mergeCallerPaths(affectedCallers, priorEdgeCallers, deletedPaths)
+		if affectedCallers, err = mergeGoModuleAffectedCallersTx(ctx, tx, id.WorktreeID, affectedCallers, goMods.changed); err != nil {
+			return incrementalTxResult{}, s.wrapDBErr("merge go module callers", err)
+		}
 	}
 
-	if err := reResolveEdgesForPaths(ctx, tx, id.WorktreeID, affectedCallers, goModulePaths); err != nil {
+	if err := reResolveEdgesForPaths(ctx, tx, id.WorktreeID, affectedCallers, goMods.paths); err != nil {
 		return incrementalTxResult{}, s.wrapDBErr("re-resolve edges", err)
 	}
 

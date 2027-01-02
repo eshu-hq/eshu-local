@@ -234,6 +234,12 @@ type barrelHopTarget struct {
 	directPath string
 }
 
+type goModuleResolutionState struct {
+	paths   map[string]string
+	sig     string
+	changed bool
+}
+
 func remapAstroRegionUIDs(nodes []extractedNode, regionID string, seenUIDs map[string]int) map[string]string {
 	var remap map[string]string
 	for i := range nodes {

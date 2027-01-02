@@ -5,10 +5,15 @@ package localgraph
 
 import (
 	"bytes"
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
 	"go/ast"
 	"go/printer"
 	"go/token"
 	"path"
+	"sort"
 	"strings"
 )
 
@@ -172,11 +177,17 @@ func matchGoImportToModule(impPath string, rctx resolveContext) (string, bool) {
 	if cached, ok := rctx.goImportCache[impPath]; ok {
 		return cached, cached != ""
 	}
-	if modDir, ok := resolveGoModuleImport(impPath, rctx); ok && moduleHasCompatibleLanguage(rctx, modDir, "go") {
-		if rctx.goImportCache != nil {
-			rctx.goImportCache[impPath] = modDir
+	if modDir, ok := resolveGoModuleImport(impPath, rctx); ok {
+		if moduleHasCompatibleLanguage(rctx, modDir, "go") {
+			if rctx.goImportCache != nil {
+				rctx.goImportCache[impPath] = modDir
+			}
+			return modDir, true
 		}
-		return modDir, true
+		if rctx.goImportCache != nil {
+			rctx.goImportCache[impPath] = ""
+		}
+		return "", false
 	}
 	for _, suf := range pathSuffixes(impPath) {
 		if suf == "." || suf == "" {
@@ -193,4 +204,102 @@ func matchGoImportToModule(impPath string, rctx resolveContext) (string, bool) {
 		rctx.goImportCache[impPath] = ""
 	}
 	return "", false
+}
+
+func goModulesSigMetaKey(worktreeID string) string {
+	return "go_modules_sig:" + worktreeID
+}
+
+func goModulesSignature(goModulePaths map[string]string) string {
+	if len(goModulePaths) == 0 {
+		return ""
+	}
+	dirs := make([]string, 0, len(goModulePaths))
+	for d := range goModulePaths {
+		dirs = append(dirs, d)
+	}
+	sort.Strings(dirs)
+	var b strings.Builder
+	for i, d := range dirs {
+		if i > 0 {
+			b.WriteByte('\n')
+		}
+		b.WriteString(d)
+		b.WriteByte('=')
+		b.WriteString(goModulePaths[d])
+	}
+	return b.String()
+}
+
+func (s *Store) loadGoModulesSignature(ctx context.Context, worktreeID string) (string, error) {
+	var sig string
+	err := s.reader.QueryRowContext(
+		ctx, `SELECT value FROM meta WHERE key = ?`, goModulesSigMetaKey(worktreeID),
+	).Scan(&sig)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", s.wrapDBErr("load go modules signature", err)
+	}
+	return sig, nil
+}
+
+func upsertGoModulesSigTx(ctx context.Context, tx *sql.Tx, worktreeID, sig string) error {
+	if _, err := tx.ExecContext(
+		ctx,
+		`INSERT INTO meta(key, value) VALUES (?, ?)
+		 ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+		goModulesSigMetaKey(worktreeID), sig,
+	); err != nil {
+		return fmt.Errorf("upsert go modules signature: %w", err)
+	}
+	return nil
+}
+
+func mergeGoModuleAffectedCallersTx(
+	ctx context.Context,
+	tx *sql.Tx,
+	worktreeID string,
+	affectedCallers []string,
+	goModsChanged bool,
+) ([]string, error) {
+	if !goModsChanged {
+		return affectedCallers, nil
+	}
+	goSet := make(map[string]struct{})
+	if err := scanStringsIntoSet(
+		ctx, tx,
+		`SELECT path FROM files WHERE worktree_id = ? AND (LOWER(language) = 'go' OR path LIKE '%.go')`,
+		[]any{worktreeID}, goSet,
+	); err != nil {
+		return nil, fmt.Errorf("query indexed go files for go.mod change: %w", err)
+	}
+	return mergeCallerPaths(affectedCallers, goSet, nil), nil
+}
+
+func (s *Store) upsertIndexExtraMetaTx(
+	ctx context.Context,
+	tx *sql.Tx,
+	worktreeID string,
+	skippedBlockers []SkippedFileBlocker,
+	unsupported UnsupportedFileSummary,
+	markAstroVersion bool,
+	goModSig string,
+) error {
+	if err := upsertSkippedFileBlockersTx(ctx, tx, worktreeID, skippedBlockers); err != nil {
+		return s.wrapDBErr("upsert skipped file blockers", err)
+	}
+	if err := upsertUnsupportedFilesTx(ctx, tx, worktreeID, unsupported); err != nil {
+		return s.wrapDBErr("upsert unsupported files", err)
+	}
+	if markAstroVersion {
+		if err := upsertAstroRegionScopeVersionTx(ctx, tx, worktreeID); err != nil {
+			return s.wrapDBErr("upsert astro region scope version", err)
+		}
+	}
+	if err := upsertGoModulesSigTx(ctx, tx, worktreeID, goModSig); err != nil {
+		return s.wrapDBErr("upsert go modules signature", err)
+	}
+	return nil
 }

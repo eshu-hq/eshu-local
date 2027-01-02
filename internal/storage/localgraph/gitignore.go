@@ -219,7 +219,7 @@ func discoverWorkspaceFiles(
 			filesIgnored++
 			return nil
 		}
-		if d.Name() == "go.mod" {
+		if d.Name() == "go.mod" && !hasPathSegment(relPath, "testdata") {
 			if modPath := parseGoModModulePath(absPath); modPath != "" {
 				if goModulePaths == nil {
 					goModulePaths = make(map[string]string)
@@ -302,6 +302,15 @@ func parseGoModModulePath(absPath string) string {
 		}
 	}
 	return ""
+}
+
+func hasPathSegment(relPath, segment string) bool {
+	for _, part := range strings.Split(relPath, "/") {
+		if part == segment {
+			return true
+		}
+	}
+	return false
 }
 
 type gitignoreRule struct {

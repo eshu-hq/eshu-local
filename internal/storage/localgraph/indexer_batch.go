@@ -102,7 +102,7 @@ func (s *Store) applyIndexChanges(
 	skippedBlockers []SkippedFileBlocker,
 	unsupported UnsupportedFileSummary,
 	markAstroVersion bool,
-	goModulePaths map[string]string,
+	goMods goModuleResolutionState,
 ) (incrementalTxResult, error) {
 	if len(changed) <= parseBatchSize {
 		parsed, counts, err := parseChangedFilesParallel(ctx, changed, workers)
@@ -115,23 +115,12 @@ func (s *Store) applyIndexChanges(
 			res, txErr = s.applyParsedSingleTx(
 				ctx, tx, id, headSHA, indexedAt, cleanTree,
 				deletedPaths, changed, parsed, changedModules,
-				counts, isColdOrFull, skippedPaths, goModulePaths,
+				counts, isColdOrFull, skippedPaths, goMods,
 			)
 			if txErr != nil {
 				return txErr
 			}
-			if err := upsertSkippedFileBlockersTx(ctx, tx, id.WorktreeID, skippedBlockers); err != nil {
-				return s.wrapDBErr("upsert skipped file blockers", err)
-			}
-			if err := upsertUnsupportedFilesTx(ctx, tx, id.WorktreeID, unsupported); err != nil {
-				return s.wrapDBErr("upsert unsupported files", err)
-			}
-			if markAstroVersion {
-				if err := upsertAstroRegionScopeVersionTx(ctx, tx, id.WorktreeID); err != nil {
-					return s.wrapDBErr("upsert astro region scope version", err)
-				}
-			}
-			return nil
+			return s.upsertIndexExtraMetaTx(ctx, tx, id.WorktreeID, skippedBlockers, unsupported, markAstroVersion, goMods.sig)
 		})
 		return res, err
 	}
@@ -139,7 +128,7 @@ func (s *Store) applyIndexChanges(
 	return s.applyMultiBatchIndex(
 		ctx, id, headSHA, indexedAt, cleanTree,
 		deletedPaths, changed, changedModules, workers, isColdOrFull,
-		skippedPaths, skippedBlockers, unsupported, markAstroVersion, goModulePaths,
+		skippedPaths, skippedBlockers, unsupported, markAstroVersion, goMods,
 	)
 }
 
@@ -157,7 +146,7 @@ func (s *Store) applyMultiBatchIndex(
 	skippedBlockers []SkippedFileBlocker,
 	unsupported UnsupportedFileSummary,
 	markAstroVersion bool,
-	goModulePaths map[string]string,
+	goMods goModuleResolutionState,
 ) (incrementalTxResult, error) {
 	changedPaths := make([]string, len(changed))
 	for i, f := range changed {
@@ -227,7 +216,7 @@ func (s *Store) applyMultiBatchIndex(
 		ctx, id, headSHA, indexedAt, cleanTree,
 		deletedPaths, changedPaths, changedModules,
 		affectedNamesSet, priorEdgeCallers, totalCounts, isColdOrFull,
-		skippedPaths, skippedBlockers, unsupported, markAstroVersion, goModulePaths,
+		skippedPaths, skippedBlockers, unsupported, markAstroVersion, goMods,
 	)
 }
 
@@ -297,7 +286,7 @@ func (s *Store) finalizeMultiBatchTx(
 	skippedBlockers []SkippedFileBlocker,
 	unsupported UnsupportedFileSummary,
 	markAstroVersion bool,
-	goModulePaths map[string]string,
+	goMods goModuleResolutionState,
 ) (incrementalTxResult, error) {
 	var res incrementalTxResult
 	res.counts = totalCounts
@@ -315,8 +304,11 @@ func (s *Store) finalizeMultiBatchTx(
 				return s.wrapDBErr("find affected caller paths", err)
 			}
 			affectedCallers = mergeCallerPaths(affectedCallers, priorEdgeCallers, deletedPaths)
+			if affectedCallers, err = mergeGoModuleAffectedCallersTx(ctx, tx, id.WorktreeID, affectedCallers, goMods.changed); err != nil {
+				return s.wrapDBErr("merge go module callers", err)
+			}
 		}
-		if err := reResolveEdgesForPaths(ctx, tx, id.WorktreeID, affectedCallers, goModulePaths); err != nil {
+		if err := reResolveEdgesForPaths(ctx, tx, id.WorktreeID, affectedCallers, goMods.paths); err != nil {
 			return s.wrapDBErr("re-resolve edges", err)
 		}
 		invalidatedSCIP := make([]string, 0, len(deletedPaths)+len(changedPaths)+len(affectedCallers))
@@ -346,18 +338,7 @@ func (s *Store) finalizeMultiBatchTx(
 		if err := upsertSkippedFilesTx(ctx, tx, id.WorktreeID, skippedPaths); err != nil {
 			return s.wrapDBErr("upsert skipped files", err)
 		}
-		if err := upsertSkippedFileBlockersTx(ctx, tx, id.WorktreeID, skippedBlockers); err != nil {
-			return s.wrapDBErr("upsert skipped file blockers", err)
-		}
-		if err := upsertUnsupportedFilesTx(ctx, tx, id.WorktreeID, unsupported); err != nil {
-			return s.wrapDBErr("upsert unsupported files", err)
-		}
-		if markAstroVersion {
-			if err := upsertAstroRegionScopeVersionTx(ctx, tx, id.WorktreeID); err != nil {
-				return s.wrapDBErr("upsert astro region scope version", err)
-			}
-		}
-		return nil
+		return s.upsertIndexExtraMetaTx(ctx, tx, id.WorktreeID, skippedBlockers, unsupported, markAstroVersion, goMods.sig)
 	})
 	if err != nil {
 		return incrementalTxResult{}, err

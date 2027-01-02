@@ -47,7 +47,7 @@ func (e *tsExtractor) walkJSTSNode(n *tree_sitter.Node, receiver, callerUID stri
 		e.extractJSTSFunc(n, receiver, exported, callerUID == "" && receiver == "", state)
 		return
 	case "method_definition", "abstract_method_signature":
-		e.extractJSTSMethod(n, receiver, state)
+		e.extractJSTSMethod(n, receiver, callerUID, state)
 		return
 	case "public_field_definition", "field_definition":
 		if e.extractJSTSFieldFunc(n, receiver, state) {
@@ -319,27 +319,25 @@ func (e *tsExtractor) extractJSTSFunc(n *tree_sitter.Node, receiver string, expo
 	}
 }
 
-func (e *tsExtractor) extractJSTSMethod(n *tree_sitter.Node, receiver string, state *jstsWalkState) {
-	name := e.text(n.ChildByFieldName("name"))
-	kind := "method"
-	if receiver == "" {
-		kind = "function"
-		name = strings.Trim(name, `"'`)
+func (e *tsExtractor) extractJSTSMethod(n *tree_sitter.Node, receiver, callerUID string, state *jstsWalkState) {
+	isClassMember := receiver != "" && n.Parent() != nil && n.Parent().Kind() == "class_body"
+	methodReceiver, kind := "", "function"
+	if isClassMember {
+		methodReceiver, kind = receiver, "method"
 	}
+	name := e.jstsPropertyName(n.ChildByFieldName("name"))
+	body := n.ChildByFieldName("body")
 	if name == "" {
+		if body != nil {
+			e.walkJSTSNode(body, methodReceiver, callerUID, false, state)
+		}
 		return
 	}
-	exported := name != "constructor" && !strings.HasPrefix(name, "_") && !strings.HasPrefix(name, "#")
-	for i := uint(0); i < n.ChildCount(); i++ {
-		ch := n.Child(i)
-		if ch != nil && ch.Kind() == "accessibility_modifier" && e.text(ch) == "private" {
-			exported = false
-		}
-	}
+	exported := name != "constructor" && !strings.HasPrefix(name, "_") && !strings.HasPrefix(name, "#") && !e.jstsHasPrivateModifier(n)
 	decs := strings.TrimSpace(e.collectLeadingSiblingsText(n, "decorator") + " " + e.collectChildKindsText(n, "decorator"))
-	uid := e.addNode(n, name, kind, receiver, exported, false, decs)
-	if body := n.ChildByFieldName("body"); body != nil {
-		e.walkJSTSNode(body, receiver, uid, false, state)
+	uid := e.addNode(n, name, kind, methodReceiver, exported, false, decs)
+	if body != nil {
+		e.walkJSTSNode(body, methodReceiver, uid, false, state)
 	}
 }
 

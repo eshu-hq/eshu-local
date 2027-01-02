@@ -258,9 +258,12 @@ func (s *Store) commitSCIPEdgesTx(
 			}
 		}
 
-		exactCovered, err := filterSCIPExactnessPathsTx(ctx, tx, worktreeID, activeCovered, edgesBySource)
+		exactCovered, retractSCIP, err := filterSCIPExactnessPathsTx(ctx, tx, worktreeID, activeCovered, edgesBySource)
 		if err != nil {
 			return s.wrapDBErr("filter scip exactness paths", err)
+		}
+		if err := retractStaleSCIPExactnessTx(ctx, tx, worktreeID, retractSCIP); err != nil {
+			return s.wrapDBErr("retract stale scip file_exactness", err)
 		}
 		if err := upsertSCIPExactnessTx(ctx, tx, worktreeID, exactCovered, currentHashes, indexedAt); err != nil {
 			return s.wrapDBErr("upsert scip file_exactness", err)
