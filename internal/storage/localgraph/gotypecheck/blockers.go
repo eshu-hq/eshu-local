@@ -4,6 +4,7 @@
 package gotypecheck
 
 import (
+	"bytes"
 	"fmt"
 	"go/ast"
 	"go/build/constraint"
@@ -13,6 +14,8 @@ import (
 	"regexp"
 	"strings"
 )
+
+var utf8BOM = []byte{0xEF, 0xBB, 0xBF}
 
 // generatedHeaderPattern matches the standard Go generated-file marker
 // defined by https://go.dev/s/generatedcode.
@@ -91,27 +94,29 @@ func scanRawDirectives(relPath string, src []byte, scan *FileASTScan) {
 	s.Init(file, src, func(token.Position, string) {}, scanner.ScanComments)
 
 	beforePackage := true
-	lastCodeLine := 0
 
 	for {
 		pos, tok, lit := s.Scan()
 		if tok == token.EOF {
 			break
 		}
-		posInfo := fset.PositionFor(pos, false)
-		lineNo := posInfo.Line
 		if tok != token.COMMENT {
 			beforePackage = false
-			lastCodeLine = lineNo
 			continue
 		}
-		if !strings.HasPrefix(lit, "//") || lineNo == lastCodeLine {
+		if !strings.HasPrefix(lit, "//") {
 			continue
 		}
+		posInfo := fset.PositionFor(pos, false)
+		standalone, atCol1 := commentLinePlacement(src, posInfo.Offset)
+		if !standalone {
+			continue
+		}
+		lineNo := posInfo.Line
 
 		trimmed := strings.TrimSpace(lit)
 		if beforePackage {
-			if posInfo.Column == 1 && generatedHeaderPattern.MatchString(lit) {
+			if atCol1 && generatedHeaderPattern.MatchString(lit) {
 				scan.Generated = true
 			}
 			if constraint.IsGoBuild(trimmed) || constraint.IsPlusBuild(trimmed) {
@@ -144,6 +149,32 @@ func scanRawDirectives(relPath string, src []byte, scan *FileASTScan) {
 			})
 		}
 	}
+}
+
+// commentLinePlacement checks the bytes of src preceding offset on its
+// physical line, returning whether only horizontal whitespace (' ' or '\t')
+// precedes the comment (standalone) and whether it begins at column 1
+// (ignoring an optional leading UTF-8 BOM at byte 0).
+func commentLinePlacement(src []byte, offset int) (standalone, atCol1 bool) {
+	if offset < 0 || offset > len(src) {
+		return false, false
+	}
+	lineStart := bytes.LastIndexByte(src[:offset], '\n') + 1
+	if lineStart == 0 && bytes.HasPrefix(src, utf8BOM) {
+		lineStart = len(utf8BOM)
+	}
+	if offset < lineStart {
+		return false, false
+	}
+	if offset == lineStart {
+		return true, true
+	}
+	for _, b := range src[lineStart:offset] {
+		if b != ' ' && b != '\t' {
+			return false, false
+		}
+	}
+	return true, false
 }
 
 func classifyImportBlocker(relPath, importPath string, line int, hasTaggedStruct bool, scan *FileASTScan) {

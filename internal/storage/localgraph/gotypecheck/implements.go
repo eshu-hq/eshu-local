@@ -62,21 +62,27 @@ func extractImplementsAndExternalRoots(
 			roots = append(roots, collectErrorTypeExportedMethodRoots(c, resolver)...)
 		}
 
-		if !c.isGeneric {
-			for _, wsIface := range wsIfaces {
-				if !hasAllMethodNames(c.methodSet, wsIface.iface) {
-					continue
-				}
-				if types.Implements(c.named, wsIface.iface) || types.Implements(c.ptrType, wsIface.iface) {
-					edges = append(edges, Edge{
-						SourceUID:  c.uid,
-						TargetUID:  wsIface.uid,
-						EdgeKind:   EdgeKindImplements,
-						SourcePath: c.path,
-						TargetPath: wsIface.path,
-						Line:       c.line,
-					})
-				}
+		var emittedTestMethodRefs map[string]struct{}
+		if isGoTestPath(c.path) {
+			emittedTestMethodRefs = make(map[string]struct{})
+		}
+
+		for _, wsIface := range wsIfaces {
+			if !concreteSatisfiesInterface(c, wsIface.iface, insts) {
+				continue
+			}
+			if !c.isGeneric {
+				edges = append(edges, Edge{
+					SourceUID:  c.uid,
+					TargetUID:  wsIface.uid,
+					EdgeKind:   EdgeKindImplements,
+					SourcePath: c.path,
+					TargetPath: wsIface.path,
+					Line:       c.line,
+				})
+			}
+			if emittedTestMethodRefs != nil {
+				edges = append(edges, collectTestTypeInterfaceMethodRefs(c, wsIface.iface, resolver, emittedTestMethodRefs)...)
 			}
 		}
 
@@ -107,6 +113,38 @@ func extractImplementsAndExternalRoots(
 	}
 
 	return concretes, edges, roots, nil
+}
+
+func collectTestTypeInterfaceMethodRefs(
+	c workspaceConcreteType,
+	iface *types.Interface,
+	resolver *nodeResolver,
+	seen map[string]struct{},
+) []Edge {
+	var edges []Edge
+	for i := 0; i < iface.NumMethods(); i++ {
+		implFn := lookupConcreteMethod(c, iface.Method(i).Name())
+		if implFn == nil {
+			continue
+		}
+		uid, relPath, resolved := resolver.resolveFunc(c.fset, implFn)
+		if !resolved {
+			continue
+		}
+		if _, dup := seen[uid]; dup {
+			continue
+		}
+		seen[uid] = struct{}{}
+		edges = append(edges, Edge{
+			SourceUID:  c.uid,
+			TargetUID:  uid,
+			EdgeKind:   EdgeKindReferences,
+			SourcePath: c.path,
+			TargetPath: relPath,
+			Line:       c.line,
+		})
+	}
+	return edges
 }
 
 func collectErrorTypeExportedMethodRoots(c workspaceConcreteType, resolver *nodeResolver) []RootHint {

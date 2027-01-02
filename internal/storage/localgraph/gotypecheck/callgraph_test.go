@@ -339,24 +339,28 @@ func TestIsDisallowedTestDispatchEdge(t *testing.T) {
 	cases := []struct {
 		name   string
 		src    string
+		srcPkg string
 		dst    string
+		dstPkg string
 		expect bool
 	}{
-		{name: "prod_to_prod", src: "a/a.go", dst: "b/b.go", expect: false},
-		{name: "test_to_prod", src: "a/a_test.go", dst: "b/b.go", expect: false},
-		{name: "same_pkg_test_to_test", src: "a/a_test.go", dst: "a/b_test.go", expect: false},
-		{name: "root_same_pkg_test_to_test", src: "a_test.go", dst: "b_test.go", expect: false},
-		{name: "prod_to_same_pkg_test", src: "a/a.go", dst: "a/a_test.go", expect: true},
-		{name: "prod_to_other_pkg_test", src: "a/a.go", dst: "b/b_test.go", expect: true},
-		{name: "cross_pkg_test_to_test", src: "a/a_test.go", dst: "b/b_test.go", expect: true},
-		{name: "root_to_subdir_test", src: "a_test.go", dst: "a/a_test.go", expect: true},
-		{name: "parent_to_child_pkg_test", src: "a/a_test.go", dst: "a/sub/b_test.go", expect: true},
+		{name: "prod_to_prod", src: "a/a.go", srcPkg: "ex/a", dst: "b/b.go", dstPkg: "ex/b", expect: false},
+		{name: "test_to_prod", src: "a/a_test.go", srcPkg: "ex/a", dst: "b/b.go", dstPkg: "ex/b", expect: false},
+		{name: "same_pkg_test_to_test", src: "a/a_test.go", srcPkg: "ex/a", dst: "a/b_test.go", dstPkg: "ex/a", expect: false},
+		{name: "same_dir_internal_vs_external_test_pkg", src: "a/a_test.go", srcPkg: "ex/a", dst: "a/ext_test.go", dstPkg: "ex/a_test", expect: true},
+		{name: "same_dir_external_to_external_test_pkg", src: "a/ext1_test.go", srcPkg: "ex/a_test", dst: "a/ext2_test.go", dstPkg: "ex/a_test", expect: false},
+		{name: "root_same_pkg_test_to_test_dir_fallback", src: "a_test.go", dst: "b_test.go", expect: false},
+		{name: "prod_to_same_pkg_test", src: "a/a.go", srcPkg: "ex/a", dst: "a/a_test.go", dstPkg: "ex/a", expect: true},
+		{name: "prod_to_other_pkg_test", src: "a/a.go", srcPkg: "ex/a", dst: "b/b_test.go", dstPkg: "ex/b", expect: true},
+		{name: "cross_pkg_test_to_test", src: "a/a_test.go", srcPkg: "ex/a", dst: "b/b_test.go", dstPkg: "ex/b", expect: true},
+		{name: "root_to_subdir_test_dir_fallback", src: "a_test.go", dst: "a/a_test.go", expect: true},
+		{name: "parent_to_child_pkg_test", src: "a/a_test.go", srcPkg: "ex/a", dst: "a/sub/b_test.go", dstPkg: "ex/a/sub", expect: true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			if got := isDisallowedTestDispatchEdge(tc.src, tc.dst); got != tc.expect {
-				t.Fatalf("isDisallowedTestDispatchEdge(%q, %q) = %v, want %v", tc.src, tc.dst, got, tc.expect)
+			if got := isDisallowedTestDispatchEdge(tc.src, tc.srcPkg, tc.dst, tc.dstPkg); got != tc.expect {
+				t.Fatalf("isDisallowedTestDispatchEdge(%q, %q, %q, %q) = %v, want %v", tc.src, tc.srcPkg, tc.dst, tc.dstPkg, got, tc.expect)
 			}
 		})
 	}

@@ -438,7 +438,10 @@ func buildCallGraphEdgeCached(
 		sourcePath = siteRelPath
 	}
 
-	if isDisallowedTestDispatchEdge(sourcePath, targetPath) {
+	if isDisallowedTestDispatchEdge(sourcePath, ssaFuncPkgPath(callerFn), targetPath, ssaFuncPkgPath(calleeFn)) {
+		if !isGoTestPath(sourcePath) {
+			return testReceiverTypeBridgeEdge(fset, ssaMethodRecvType(calleeFn), targetUID, targetPath, resolver)
+		}
 		return Edge{}, false
 	}
 	if siteLine == 0 && callerFn.Pos().IsValid() {
@@ -479,4 +482,14 @@ func ssaMethodRecvType(fn *ssa.Function) types.Type {
 		return fn.Signature.Recv().Type()
 	}
 	return nil
+}
+
+func ssaFuncPkgPath(fn *ssa.Function) string {
+	if fn != nil && fn.Origin() != nil {
+		fn = fn.Origin()
+	}
+	if fn == nil || fn.Pkg == nil || fn.Pkg.Pkg == nil {
+		return ""
+	}
+	return fn.Pkg.Pkg.Path()
 }
