@@ -152,10 +152,23 @@ func TestOracle2JSTSObjectLiteralMethodsCGO(t *testing.T) {
   async saveUser(id: string) {
     return this.fetchUser(id);
   },
-  deleteUser: (id: string) => {
+  "Program:exit"(id: string) {
+    return formatUser(id);
+  },
+  ["on:save"](id: string) {
     return formatUser(id);
   },
 };
+
+export class RuleFactory {
+  create() {
+    return {
+      onDone(id: string) {
+        return formatUser(id);
+      },
+    };
+  }
+}
 
 export function formatUser(id: string): string {
   return "user:" + id;
@@ -165,7 +178,7 @@ export function formatUser(id: string): string {
   computeTotal(items) {
     return items.length;
   },
-  resetTotal: function (items) {
+  "reset:total"(items) {
     return items.length;
   },
 };
@@ -188,23 +201,27 @@ export function formatUser(id: string): string {
 		name string
 		path string
 		line int
+		kind string
 	}{
-		{name: "fetchUser", path: "src/handlers.ts", line: 2},
-		{name: "saveUser", path: "src/handlers.ts", line: 5},
-		{name: "deleteUser", path: "src/handlers.ts", line: 8},
-		{name: "computeTotal", path: "src/legacy.js", line: 2},
-		{name: "resetTotal", path: "src/legacy.js", line: 5},
+		{name: "fetchUser", path: "src/handlers.ts", line: 2, kind: "function"},
+		{name: "saveUser", path: "src/handlers.ts", line: 5, kind: "function"},
+		{name: "Program:exit", path: "src/handlers.ts", line: 8, kind: "function"},
+		{name: "on:save", path: "src/handlers.ts", line: 11, kind: "function"},
+		{name: "create", path: "src/handlers.ts", line: 17, kind: "method"},
+		{name: "onDone", path: "src/handlers.ts", line: 19, kind: "function"},
+		{name: "computeTotal", path: "src/legacy.js", line: 2, kind: "function"},
+		{name: "reset:total", path: "src/legacy.js", line: 5, kind: "function"},
 	} {
 		res := mcp.MustCallTool("find_symbol", map[string]any{"symbol": want.name})
 		found := false
 		for _, it := range Items(t, res.Data, "items") {
-			if StrField(it, "path") == want.path && IntField(t, it, "start_line") == want.line {
+			if StrField(it, "path") == want.path && IntField(t, it, "start_line") == want.line && StrField(it, "kind") == want.kind {
 				found = true
 				break
 			}
 		}
 		if !found {
-			t.Errorf("find_symbol(%q) missing object-literal method at %s:%d; got items=%+v", want.name, want.path, want.line, res.Data["items"])
+			t.Errorf("find_symbol(%q) missing %s at %s:%d; got items=%+v", want.name, want.kind, want.path, want.line, res.Data["items"])
 		}
 	}
 }

@@ -329,8 +329,18 @@ func RunTS() int { return 1 }
 	// (d) Whole-worktree: derived (blockers + non-Go TS file exist).
 	checkScope("", false, false, nil, nil)
 
-	// (e) Test-only Go scope: compiler_go covered, exact with 0 dead symbols.
-	checkScope("pkg/testonly", true, true, nil, []string{"TestOnlyPkg", "helperInTestOnly"})
+	// (e) Test-only Go scope: CLI certifies exact with 0 dead symbols; MCP
+	// currently downgrades test-only scopes to derived in eshu-mcp v0.3.2
+	// (tracked in eshu-hq/eshu-mcp#193) while agreeing on 0 dead symbols.
+	cliTestOnly := RunDeadCodeJSON(t, bin, eshuHome, repo.Root, "--go-typecheck", "--scope", "pkg/testonly")
+	if !cliTestOnly.Analysis.ExactnessCertified || cliTestOnly.Truth.Level != "exact" || len(cliTestOnly.Dead) != 0 {
+		t.Errorf("pkg/testonly CLI = certified=%t level=%q dead=%d, want exact/0",
+			cliTestOnly.Analysis.ExactnessCertified, cliTestOnly.Truth.Level, len(cliTestOnly.Dead))
+	}
+	mcpTestOnly := mcp.MustCallTool("find_dead_code", map[string]any{"scope_prefix": "pkg/testonly", "limit": 100})
+	if items := Items(t, mcpTestOnly.Data, "items"); len(items) != 0 {
+		t.Errorf("pkg/testonly MCP dead items = %d, want 0", len(items))
+	}
 
 	// (f) Mixed Go + TS scope must be derived; Go + YAML scope keeps CLI/MCP parity.
 	checkScope("pkg/mixed_ts", false, false, nil, nil)
