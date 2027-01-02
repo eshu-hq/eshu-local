@@ -302,3 +302,80 @@ func TestGoModuleAuthoritativeHitDoesNotFallThroughToPathSuffixes(t *testing.T) 
 		t.Errorf("sub.Use falsely emitted %d CALLS edges to root internal/util.Helper, want 0", falseCalls)
 	}
 }
+
+// TestGoModDiscoverySkipsIgnoredDirsAndPrefersShallowestModule proves the
+// follow-up P1 fix: go.mod files under underscore/dot directories (_fixtures,
+// .hidden) are skipped during discovery, and duplicate module declarations in
+// deeper directories (examples/demo) yield to the shallower root module while
+// same-depth duplicates still fail closed.
+func TestGoModDiscoverySkipsIgnoredDirsAndPrefersShallowestModule(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	writeGoFiles(t, root, map[string]string{
+		"go.mod":                  "module github.com/acme/app\n\ngo 1.24\n",
+		"server.go":               "package app\n\nfunc NewServer() {}\n",
+		"_fixtures/go.mod":        "module github.com/acme/app\n\ngo 1.24\n",
+		"_fixtures/server.go":     "package app\n\nfunc NewServer() {}\n",
+		".hidden/go.mod":          "module github.com/acme/app\n\ngo 1.24\n",
+		".hidden/server.go":       "package app\n\nfunc NewServer() {}\n",
+		"examples/demo/go.mod":    "module github.com/acme/app\n\ngo 1.24\n",
+		"examples/demo/server.go": "package app\n\nfunc NewServer() {}\n",
+		"cmd/cli/main.go": strings.Join([]string{
+			"package main",
+			"",
+			"import \"github.com/acme/app\"",
+			"",
+			"func main() {",
+			"\tapp.NewServer()",
+			"}",
+		}, "\n") + "\n",
+	})
+
+	disc, err := discoverWorkspaceFiles(ctx, root, defaultMaxFileBytes)
+	if err != nil {
+		t.Fatalf("discoverWorkspaceFiles: %v", err)
+	}
+	if _, leaked := disc.goModulePaths["_fixtures"]; leaked {
+		t.Errorf("goModulePaths leaked _fixtures/go.mod: %v", disc.goModulePaths)
+	}
+	if _, leaked := disc.goModulePaths[".hidden"]; leaked {
+		t.Errorf("goModulePaths leaked .hidden/go.mod: %v", disc.goModulePaths)
+	}
+	if disc.goModulePaths["."] != "github.com/acme/app" {
+		t.Errorf("goModulePaths[\".\"] = %q, want github.com/acme/app", disc.goModulePaths["."])
+	}
+
+	store := newGoFixtureStore(t)
+	indexOnly(t, store, root, IndexOptions{})
+	wid := testWorktreeID(store)
+
+	for _, want := range []struct {
+		srcUID, dstUID, kind string
+	}{
+		{"file:cmd/cli/main.go", "module:.", EdgeKindImports},
+		{"cmd/cli/main.go:function:main", "server.go:function:NewServer", EdgeKindCalls},
+	} {
+		var method string
+		err := store.reader.QueryRowContext(
+			ctx,
+			`SELECT resolution_method FROM edges
+			 WHERE worktree_id = ? AND source_uid = ? AND target_uid = ? AND edge_kind = ?`,
+			wid, want.srcUID, want.dstUID, want.kind,
+		).Scan(&method)
+		if err != nil || method != ResolutionImportBinding {
+			t.Errorf("edge %s -[%s]-> %s: method=%q err=%v, want %q",
+				want.srcUID, want.kind, want.dstUID, method, err, ResolutionImportBinding)
+		}
+	}
+
+	// Same-depth duplicate module declarations (with no shallower module) must still fail closed.
+	rctx := resolveContext{
+		goModulePaths: map[string]string{
+			"modA": "example.com/dup",
+			"modB": "example.com/dup",
+		},
+	}
+	if dir, ok := resolveGoModuleImport("example.com/dup", rctx); ok {
+		t.Errorf("same-depth duplicate resolveGoModuleImport = (%q, true), want (\"\", false)", dir)
+	}
+}

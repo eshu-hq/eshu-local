@@ -219,7 +219,7 @@ func discoverWorkspaceFiles(
 			filesIgnored++
 			return nil
 		}
-		if d.Name() == "go.mod" && !hasPathSegment(relPath, "testdata") {
+		if d.Name() == "go.mod" && !isGoIgnoredModPath(relPath) {
 			if modPath := parseGoModModulePath(absPath); modPath != "" {
 				if goModulePaths == nil {
 					goModulePaths = make(map[string]string)
@@ -304,9 +304,12 @@ func parseGoModModulePath(absPath string) string {
 	return ""
 }
 
-func hasPathSegment(relPath, segment string) bool {
+func isGoIgnoredModPath(relPath string) bool {
 	for _, part := range strings.Split(relPath, "/") {
-		if part == segment {
+		if part == "" || part == "." {
+			continue
+		}
+		if part == "testdata" || strings.HasPrefix(part, ".") || strings.HasPrefix(part, "_") {
 			return true
 		}
 	}

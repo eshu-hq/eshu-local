@@ -127,12 +127,20 @@ func extractGoCommentDecorators(doc *ast.CommentGroup) string {
 	return strings.Join(parts, " ")
 }
 
+func goModDirDepth(relDir string) int {
+	if relDir == "" || relDir == "." {
+		return 0
+	}
+	return strings.Count(relDir, "/") + 1
+}
+
 func resolveGoModuleImport(impPath string, rctx resolveContext) (string, bool) {
 	if len(rctx.goModulePaths) == 0 || impPath == "" {
 		return "", false
 	}
 	bestDir := ""
 	bestLen := -1
+	bestDepth := 0
 	ambiguous := false
 	for relDir, modPath := range rctx.goModulePaths {
 		if modPath == "" {
@@ -152,11 +160,13 @@ func resolveGoModuleImport(impPath string, rctx resolveContext) (string, bool) {
 		default:
 			continue
 		}
-		if len(modPath) > bestLen {
+		depth := goModDirDepth(relDir)
+		if len(modPath) > bestLen || (len(modPath) == bestLen && depth < bestDepth) {
 			bestLen = len(modPath)
+			bestDepth = depth
 			bestDir = targetDir
 			ambiguous = false
-		} else if len(modPath) == bestLen && targetDir != bestDir {
+		} else if len(modPath) == bestLen && depth == bestDepth && targetDir != bestDir {
 			ambiguous = true
 		}
 	}
