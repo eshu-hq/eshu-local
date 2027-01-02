@@ -8,7 +8,7 @@ Install the SHA256-verified release binary (Linux and macOS, `x86_64` and `arm64
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/eshu-hq/eshu-local/main/scripts/install.sh \
-  | ESHU_LOCAL_VERSION=v0.1.0 sh
+  | ESHU_LOCAL_VERSION=v0.1.1 sh
 export PATH="$HOME/.local/bin:$PATH"
 eshu-local version
 ```
