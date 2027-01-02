@@ -4,12 +4,11 @@
 package gotypecheck
 
 import (
-	"bufio"
-	"bytes"
 	"fmt"
 	"go/ast"
 	"go/build/constraint"
 	"go/parser"
+	"go/scanner"
 	"go/token"
 	"regexp"
 	"strings"
@@ -86,30 +85,41 @@ func ScanFileAST(relPath string, src []byte) FileASTScan {
 }
 
 func scanRawDirectives(relPath string, src []byte, scan *FileASTScan) {
-	scanner := bufio.NewScanner(bytes.NewReader(src))
-	scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)
-	lineNo := 0
+	fset := token.NewFileSet()
+	file := fset.AddFile(relPath, fset.Base(), len(src))
+	var s scanner.Scanner
+	s.Init(file, src, func(token.Position, string) {}, scanner.ScanComments)
+
 	beforePackage := true
+	lastCodeLine := 0
 
-	for scanner.Scan() {
-		lineNo++
-		line := strings.TrimRight(scanner.Text(), "\r")
-		leftTrimmed := strings.TrimLeft(line, " \t")
-		trimmed := strings.TrimSpace(line)
+	for {
+		pos, tok, lit := s.Scan()
+		if tok == token.EOF {
+			break
+		}
+		posInfo := fset.PositionFor(pos, false)
+		lineNo := posInfo.Line
+		if tok != token.COMMENT {
+			beforePackage = false
+			lastCodeLine = lineNo
+			continue
+		}
+		if !strings.HasPrefix(lit, "//") || lineNo == lastCodeLine {
+			continue
+		}
 
+		trimmed := strings.TrimSpace(lit)
 		if beforePackage {
-			if generatedHeaderPattern.MatchString(line) {
+			if posInfo.Column == 1 && generatedHeaderPattern.MatchString(lit) {
 				scan.Generated = true
 			}
 			if constraint.IsGoBuild(trimmed) || constraint.IsPlusBuild(trimmed) {
 				scan.HasBuildTags = true
 			}
-			if trimmed != "" && !strings.HasPrefix(trimmed, "//") && !strings.HasPrefix(trimmed, "/*") {
-				beforePackage = false
-			}
 		}
 
-		if strings.HasPrefix(leftTrimmed, "//go:linkname ") || leftTrimmed == "//go:linkname" {
+		if strings.HasPrefix(lit, "//go:linkname ") || strings.HasPrefix(lit, "//go:linkname\t") || lit == "//go:linkname" {
 			scan.Blockers = append(scan.Blockers, Blocker{
 				Path:   relPath,
 				Kind:   BlockerGoLinkname,
@@ -117,7 +127,7 @@ func scanRawDirectives(relPath string, src []byte, scan *FileASTScan) {
 				Detail: trimmed,
 			})
 		}
-		if strings.HasPrefix(leftTrimmed, "//go:embed ") || strings.HasPrefix(leftTrimmed, "//go:embed\t") {
+		if strings.HasPrefix(lit, "//go:embed ") || strings.HasPrefix(lit, "//go:embed\t") {
 			scan.Blockers = append(scan.Blockers, Blocker{
 				Path:   relPath,
 				Kind:   BlockerGoEmbed,
@@ -125,7 +135,7 @@ func scanRawDirectives(relPath string, src []byte, scan *FileASTScan) {
 				Detail: trimmed,
 			})
 		}
-		if strings.HasPrefix(leftTrimmed, "//export ") && strings.TrimSpace(strings.TrimPrefix(leftTrimmed, "//export ")) != "" {
+		if strings.HasPrefix(lit, "//export ") && strings.TrimSpace(strings.TrimPrefix(lit, "//export ")) != "" {
 			scan.Blockers = append(scan.Blockers, Blocker{
 				Path:   relPath,
 				Kind:   BlockerCgoUsage,

@@ -9,6 +9,8 @@ import (
 	"go/ast"
 	"go/token"
 	"go/types"
+	"path"
+	"strings"
 
 	"golang.org/x/tools/go/packages"
 )
@@ -208,6 +210,9 @@ func extractNodeInterfaceDispatch(
 		}
 
 		for _, target := range lookupTargets(iface, selExpr.Sel.Name) {
+			if isDisallowedTestDispatchEdge(sourcePath, target.path) {
+				continue
+			}
 			edges = append(edges, Edge{
 				SourceUID:  sourceUID,
 				TargetUID:  target.uid,
@@ -347,4 +352,23 @@ func lookupConcreteMethod(c workspaceConcreteType, methodName string) *types.Fun
 		return fn
 	}
 	return nil
+}
+
+func isGoTestPath(relPath string) bool {
+	return strings.HasSuffix(relPath, "_test.go")
+}
+
+// isDisallowedTestDispatchEdge rejects dynamic call/dispatch edges that Go's
+// package visibility rules forbid or that pollute production graphs with test
+// doubles:
+//   - production file -> *_test.go
+//   - pkgB/*_test.go -> pkgA/*_test.go (cross-package test-to-test dispatch)
+func isDisallowedTestDispatchEdge(sourcePath, targetPath string) bool {
+	if !isGoTestPath(targetPath) {
+		return false
+	}
+	if !isGoTestPath(sourcePath) {
+		return true
+	}
+	return path.Dir(sourcePath) != path.Dir(targetPath)
 }

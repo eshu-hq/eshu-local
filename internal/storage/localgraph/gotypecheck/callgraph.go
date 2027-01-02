@@ -400,7 +400,7 @@ func buildCallGraphEdgeCached(
 	resolver *nodeResolver,
 	realRuntimeTypes map[string]struct{},
 ) (Edge, bool) {
-	if calleeFn == nil {
+	if calleeFn == nil || calleeFn.Parent() != nil {
 		return Edge{}, false
 	}
 	isDynamicInvoke := site != nil && site.Common() != nil && site.Common().IsInvoke()
@@ -438,8 +438,7 @@ func buildCallGraphEdgeCached(
 		sourcePath = siteRelPath
 	}
 
-	// Skip synthetic self-loops created when a function calls its own local anonymous closure.
-	if calleeFn.Parent() != nil && sourceUID == targetUID {
+	if isDisallowedTestDispatchEdge(sourcePath, targetPath) {
 		return Edge{}, false
 	}
 	if siteLine == 0 && callerFn.Pos().IsValid() {
