@@ -143,10 +143,12 @@ func loadBaseResolveContext(
 	ctx context.Context,
 	tx *sql.Tx,
 	worktreeID string,
+	goModulePaths map[string]string,
 ) (resolveContext, error) {
 	rctx := resolveContext{
 		indexedModules: make(map[string]map[string]struct{}),
 		indexedFiles:   make(map[string]indexedFileEntry),
+		goModulePaths:  goModulePaths,
 	}
 	if err := loadIndexedFilesAndModules(ctx, tx, worktreeID, rctx.indexedFiles, rctx.indexedModules); err != nil {
 		return resolveContext{}, err

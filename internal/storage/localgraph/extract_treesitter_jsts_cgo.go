@@ -320,8 +320,12 @@ func (e *tsExtractor) extractJSTSFunc(n *tree_sitter.Node, receiver string, expo
 }
 
 func (e *tsExtractor) extractJSTSMethod(n *tree_sitter.Node, receiver string, state *jstsWalkState) {
-	nameNode := n.ChildByFieldName("name")
-	name := e.text(nameNode)
+	name := e.text(n.ChildByFieldName("name"))
+	kind := "method"
+	if receiver == "" {
+		kind = "function"
+		name = strings.Trim(name, `"'`)
+	}
 	if name == "" {
 		return
 	}
@@ -333,7 +337,7 @@ func (e *tsExtractor) extractJSTSMethod(n *tree_sitter.Node, receiver string, st
 		}
 	}
 	decs := strings.TrimSpace(e.collectLeadingSiblingsText(n, "decorator") + " " + e.collectChildKindsText(n, "decorator"))
-	uid := e.addNode(n, name, "method", receiver, exported, false, decs)
+	uid := e.addNode(n, name, kind, receiver, exported, false, decs)
 	if body := n.ChildByFieldName("body"); body != nil {
 		e.walkJSTSNode(body, receiver, uid, false, state)
 	}

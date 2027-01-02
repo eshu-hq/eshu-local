@@ -35,6 +35,8 @@ var extLanguageMap = map[string]string{
 	".go":    "go",
 	".ts":    "typescript",
 	".tsx":   "typescript",
+	".mts":   "typescript",
+	".cts":   "typescript",
 	".js":    "javascript",
 	".jsx":   "javascript",
 	".mjs":   "javascript",
@@ -165,6 +167,7 @@ type workspaceDiscovery struct {
 	filesIgnored    int
 	skippedBlockers []SkippedFileBlocker
 	unsupported     UnsupportedFileSummary
+	goModulePaths   map[string]string
 }
 
 // discoverWorkspaceFiles walks the worktree, separating indexed source files,
@@ -181,6 +184,7 @@ func discoverWorkspaceFiles(
 	var files []discoveredFile
 	var capSkipped []SkippedFileBlocker
 	unsupportedByExt := make(map[string]int)
+	var goModulePaths map[string]string
 	filesIgnored := 0
 
 	walkErr := filepath.WalkDir(worktreeRoot, func(absPath string, d fs.DirEntry, err error) error {
@@ -214,6 +218,14 @@ func discoverWorkspaceFiles(
 		if matcher.isIgnored(relPath, false) {
 			filesIgnored++
 			return nil
+		}
+		if d.Name() == "go.mod" {
+			if modPath := parseGoModModulePath(absPath); modPath != "" {
+				if goModulePaths == nil {
+					goModulePaths = make(map[string]string)
+				}
+				goModulePaths[relativeModulePath(relPath)] = modPath
+			}
 		}
 
 		lang, extractor, ok := classifySourceFile(relPath)
@@ -263,7 +275,33 @@ func discoverWorkspaceFiles(
 		filesIgnored:    filesIgnored,
 		skippedBlockers: mergeSkippedFileBlockers(capSkipped, nil),
 		unsupported:     normalizeUnsupportedFileSummary(UnsupportedFileSummary{ByExtension: unsupportedByExt}),
+		goModulePaths:   goModulePaths,
 	}, nil
+}
+
+func parseGoModModulePath(absPath string) string {
+	// #nosec G304 -- absPath is a walked go.mod file under the configured worktreeRoot.
+	f, err := os.Open(absPath)
+	if err != nil {
+		return ""
+	}
+	defer func() {
+		_ = f.Close()
+	}()
+	scanner := bufio.NewScanner(f)
+	for scanner.Scan() {
+		line := scanner.Text()
+		if idx := strings.Index(line, "//"); idx >= 0 {
+			line = line[:idx]
+		}
+		fields := strings.Fields(line)
+		if len(fields) >= 2 && fields[0] == "module" {
+			if mod := strings.Trim(fields[1], "\"`"); mod != "" {
+				return mod
+			}
+		}
+	}
+	return ""
 }
 
 type gitignoreRule struct {

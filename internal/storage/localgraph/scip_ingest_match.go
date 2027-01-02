@@ -3,7 +3,12 @@
 
 package localgraph
 
-import "strings"
+import (
+	"context"
+	"database/sql"
+	"fmt"
+	"strings"
+)
 
 type scipParsedSymbol struct {
 	descName       string
@@ -145,4 +150,50 @@ func betterSCIPSourceNode(a, b scipNodeSpan) bool {
 		return a.StartLine > b.StartLine
 	}
 	return a.UID < b.UID
+}
+
+func filterSCIPExactnessPathsTx(
+	ctx context.Context,
+	tx *sql.Tx,
+	worktreeID string,
+	activeCovered []string,
+	edgesBySource map[string]int,
+) ([]string, error) {
+	if len(activeCovered) == 0 {
+		return nil, nil
+	}
+	var zeroEdgePaths []string
+	for _, p := range activeCovered {
+		if edgesBySource[p] == 0 {
+			zeroEdgePaths = append(zeroEdgePaths, p)
+		}
+	}
+	if len(zeroEdgePaths) == 0 {
+		return activeCovered, nil
+	}
+	hasNonSCIP := make(map[string]struct{}, len(zeroEdgePaths))
+	for _, chunk := range chunkStrings(zeroEdgePaths, sqlInChunkSize) {
+		query, args := buildInQuery(
+			`SELECT DISTINCT source_path FROM edges
+			 WHERE worktree_id = ?
+			   AND source_path IN (%s)
+			   AND edge_kind IN ('CALLS', 'REFERENCES', 'IMPLEMENTS')
+			   AND resolution_method != 'scip'`,
+			worktreeID, chunk,
+		)
+		if err := scanStringsIntoSet(ctx, tx, query, args, hasNonSCIP); err != nil {
+			return nil, fmt.Errorf("query surviving non-scip edges: %w", err)
+		}
+	}
+	exact := make([]string, 0, len(activeCovered))
+	for _, p := range activeCovered {
+		if edgesBySource[p] > 0 {
+			exact = append(exact, p)
+			continue
+		}
+		if _, surviving := hasNonSCIP[p]; !surviving {
+			exact = append(exact, p)
+		}
+	}
+	return exact, nil
 }

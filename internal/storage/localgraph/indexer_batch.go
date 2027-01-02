@@ -102,6 +102,7 @@ func (s *Store) applyIndexChanges(
 	skippedBlockers []SkippedFileBlocker,
 	unsupported UnsupportedFileSummary,
 	markAstroVersion bool,
+	goModulePaths map[string]string,
 ) (incrementalTxResult, error) {
 	if len(changed) <= parseBatchSize {
 		parsed, counts, err := parseChangedFilesParallel(ctx, changed, workers)
@@ -114,7 +115,7 @@ func (s *Store) applyIndexChanges(
 			res, txErr = s.applyParsedSingleTx(
 				ctx, tx, id, headSHA, indexedAt, cleanTree,
 				deletedPaths, changed, parsed, changedModules,
-				counts, isColdOrFull, skippedPaths,
+				counts, isColdOrFull, skippedPaths, goModulePaths,
 			)
 			if txErr != nil {
 				return txErr
@@ -138,7 +139,7 @@ func (s *Store) applyIndexChanges(
 	return s.applyMultiBatchIndex(
 		ctx, id, headSHA, indexedAt, cleanTree,
 		deletedPaths, changed, changedModules, workers, isColdOrFull,
-		skippedPaths, skippedBlockers, unsupported, markAstroVersion,
+		skippedPaths, skippedBlockers, unsupported, markAstroVersion, goModulePaths,
 	)
 }
 
@@ -156,6 +157,7 @@ func (s *Store) applyMultiBatchIndex(
 	skippedBlockers []SkippedFileBlocker,
 	unsupported UnsupportedFileSummary,
 	markAstroVersion bool,
+	goModulePaths map[string]string,
 ) (incrementalTxResult, error) {
 	changedPaths := make([]string, len(changed))
 	for i, f := range changed {
@@ -225,7 +227,7 @@ func (s *Store) applyMultiBatchIndex(
 		ctx, id, headSHA, indexedAt, cleanTree,
 		deletedPaths, changedPaths, changedModules,
 		affectedNamesSet, priorEdgeCallers, totalCounts, isColdOrFull,
-		skippedPaths, skippedBlockers, unsupported, markAstroVersion,
+		skippedPaths, skippedBlockers, unsupported, markAstroVersion, goModulePaths,
 	)
 }
 
@@ -295,6 +297,7 @@ func (s *Store) finalizeMultiBatchTx(
 	skippedBlockers []SkippedFileBlocker,
 	unsupported UnsupportedFileSummary,
 	markAstroVersion bool,
+	goModulePaths map[string]string,
 ) (incrementalTxResult, error) {
 	var res incrementalTxResult
 	res.counts = totalCounts
@@ -313,7 +316,7 @@ func (s *Store) finalizeMultiBatchTx(
 			}
 			affectedCallers = mergeCallerPaths(affectedCallers, priorEdgeCallers, deletedPaths)
 		}
-		if err := reResolveEdgesForPaths(ctx, tx, id.WorktreeID, affectedCallers); err != nil {
+		if err := reResolveEdgesForPaths(ctx, tx, id.WorktreeID, affectedCallers, goModulePaths); err != nil {
 			return s.wrapDBErr("re-resolve edges", err)
 		}
 		invalidatedSCIP := make([]string, 0, len(deletedPaths)+len(changedPaths)+len(affectedCallers))

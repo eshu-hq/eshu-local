@@ -166,7 +166,7 @@ func (s *Store) IndexWorktree(ctx context.Context, opts IndexOptions) (IndexStat
 	isColdOrFull := effectiveFull || len(existingStats) == 0
 	txRes, err := s.applyIndexChanges(
 		ctx, id, headSHA, indexedAt, cleanTree, deleted, changed, changedModules,
-		workers, isColdOrFull, skippedPaths, skippedBlockers, disc.unsupported, markAstroVersion,
+		workers, isColdOrFull, skippedPaths, skippedBlockers, disc.unsupported, markAstroVersion, disc.goModulePaths,
 	)
 	if err != nil {
 		return IndexStats{}, err

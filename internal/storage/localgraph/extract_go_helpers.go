@@ -121,3 +121,76 @@ func extractGoCommentDecorators(doc *ast.CommentGroup) string {
 	}
 	return strings.Join(parts, " ")
 }
+
+func resolveGoModuleImport(impPath string, rctx resolveContext) (string, bool) {
+	if len(rctx.goModulePaths) == 0 || impPath == "" {
+		return "", false
+	}
+	bestDir := ""
+	bestLen := -1
+	ambiguous := false
+	for relDir, modPath := range rctx.goModulePaths {
+		if modPath == "" {
+			continue
+		}
+		var targetDir string
+		switch {
+		case impPath == modPath:
+			targetDir = relDir
+		case strings.HasPrefix(impPath, modPath+"/"):
+			sub := strings.TrimPrefix(impPath, modPath+"/")
+			if relDir == "." || relDir == "" {
+				targetDir = path.Clean(sub)
+			} else {
+				targetDir = path.Clean(path.Join(relDir, sub))
+			}
+		default:
+			continue
+		}
+		if len(modPath) > bestLen {
+			bestLen = len(modPath)
+			bestDir = targetDir
+			ambiguous = false
+		} else if len(modPath) == bestLen && targetDir != bestDir {
+			ambiguous = true
+		}
+	}
+	if bestLen < 0 || ambiguous {
+		return "", false
+	}
+	return bestDir, true
+}
+
+func goImportMatchesModuleWithContext(impPath, modPath string, rctx resolveContext) bool {
+	if targetDir, ok := resolveGoModuleImport(impPath, rctx); ok {
+		return modPath == targetDir
+	}
+	return goImportMatchesModule(impPath, modPath)
+}
+
+func matchGoImportToModule(impPath string, rctx resolveContext) (string, bool) {
+	if cached, ok := rctx.goImportCache[impPath]; ok {
+		return cached, cached != ""
+	}
+	if modDir, ok := resolveGoModuleImport(impPath, rctx); ok && moduleHasCompatibleLanguage(rctx, modDir, "go") {
+		if rctx.goImportCache != nil {
+			rctx.goImportCache[impPath] = modDir
+		}
+		return modDir, true
+	}
+	for _, suf := range pathSuffixes(impPath) {
+		if suf == "." || suf == "" {
+			continue
+		}
+		if moduleHasCompatibleLanguage(rctx, suf, "go") {
+			if rctx.goImportCache != nil {
+				rctx.goImportCache[impPath] = suf
+			}
+			return suf, true
+		}
+	}
+	if rctx.goImportCache != nil {
+		rctx.goImportCache[impPath] = ""
+	}
+	return "", false
+}
