@@ -18,7 +18,7 @@ clone, and no Go toolchain:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/eshu-hq/eshu-local/main/scripts/install.sh \
-  | ESHU_LOCAL_VERSION=v0.1.0 sh
+  | ESHU_LOCAL_VERSION=v0.1.1 sh
 export PATH="$HOME/.local/bin:$PATH"
 ```
 
