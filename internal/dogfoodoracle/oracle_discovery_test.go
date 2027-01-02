@@ -22,6 +22,7 @@ func TestOracle1DiscoveryAndUnsupportedAccounting(t *testing.T) {
 
 	oversizeGo := "package big\n\n// " + strings.Repeat("x", (1<<20)+128) + "\nfunc TooBig() {}\n"
 	repo := NewGitRepo(t, map[string]string{
+		".gitignore":         "ignored/\n",
 		"go.mod":             "module example.com/oracle1\n\ngo 1.24\n",
 		"main.go":            "package main\n\nfunc MainEntry() {}\n",
 		"src/build/keep.go":  "package build\n\nfunc KeepBuildHelper() {}\n",
@@ -35,6 +36,13 @@ func TestOracle1DiscoveryAndUnsupportedAccounting(t *testing.T) {
 		"db/schema.sql":      "CREATE TABLE t(id INT);\n",
 		"api/v1.proto":       "syntax = \"proto3\";\n",
 	})
+	repo.WriteFile(t, "ignored/tracked_ignored.go", "package ignored\n\nfunc TrackedButIgnored() {}\n")
+	if _, gitErr := RunGitCmd(repo.Root, "add", "-f", "ignored/tracked_ignored.go"); gitErr != nil {
+		t.Fatalf("git add -f ignored/tracked_ignored.go: %v", gitErr)
+	}
+	if _, gitErr := RunGitCmd(repo.Root, "commit", "-m", "track gitignored fixture"); gitErr != nil {
+		t.Fatalf("git commit tracked ignored fixture: %v", gitErr)
+	}
 
 	want, err := ComputeExpectedDiscovery(repo.Root)
 	if err != nil {
@@ -57,7 +65,7 @@ func TestOracle1DiscoveryAndUnsupportedAccounting(t *testing.T) {
 			t.Errorf("expected %q to be indexed, indexed files=%v", mustKeep, extractors)
 		}
 	}
-	for _, mustDrop := range []string{"build/drop.go", "pkg/oversize.go"} {
+	for _, mustDrop := range []string{"build/drop.go", "pkg/oversize.go", "ignored/tracked_ignored.go"} {
 		if _, ok := extractors[mustDrop]; ok {
 			t.Errorf("expected %q to be excluded from indexed files", mustDrop)
 		}
