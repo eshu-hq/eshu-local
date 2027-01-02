@@ -120,6 +120,9 @@ func main() {
 		if err != nil {
 			t.Fatalf("BuildGoTypesCallGraph: %v", err)
 		}
+		if len(expectedEdges) == 0 {
+			t.Fatal("BuildGoTypesCallGraph returned 0 expected edges")
+		}
 		RunIndexJSON(t, bin, eshuHome, repo.Root, "--go-typecheck")
 		db := OpenGraphDB(t, eshuHome, repo.Root)
 		mcp := StartMCP(t, bin, eshuHome, repo.Root, MCPOptions{
@@ -128,26 +131,32 @@ func main() {
 			AutoIndex: boolPtr(false),
 		})
 
-		// Verify every direct go/types edge is present in SQLite edges.
+		// Verify every direct go/types edge is present in SQLite edges by 4-tuple.
 		nodesByUID := map[string]DBNodeRow{}
 		for _, n := range db.QueryNodes(t) {
 			nodesByUID[n.UID] = n
 		}
-		gotPairs := map[[2]string]bool{}
+		type edgeTuple struct {
+			callerPath, callerName, calleePath, calleeName string
+		}
+		gotTuples := map[edgeTuple]bool{}
 		for _, e := range db.QueryEdges(t) {
 			if e.EdgeKind != "CALLS" {
 				continue
 			}
+			srcPath := e.SourcePath
 			srcName := e.SourceUID
 			if n, ok := nodesByUID[e.SourceUID]; ok {
+				srcPath = n.Path
 				srcName = n.Name
 			}
 			if dst, ok := nodesByUID[e.TargetUID]; ok {
-				gotPairs[[2]string{srcName, dst.Name}] = true
+				gotTuples[edgeTuple{srcPath, srcName, dst.Path, dst.Name}] = true
 			}
 		}
 		for _, want := range expectedEdges {
-			if !gotPairs[[2]string{want.CallerName, want.CalleeName}] {
+			key := edgeTuple{want.CallerPath, want.CallerName, want.CalleePath, want.CalleeName}
+			if !gotTuples[key] {
 				t.Errorf("SQLite missing go/types CALLS edge %s (%s:%d) -> %s (%s)",
 					want.CallerName, want.CallerPath, want.Line, want.CalleeName, want.CalleePath)
 			}
@@ -313,20 +322,40 @@ func main() {
 	// 1. ZERO prod -> *_test.go edges and ZERO cross-package test -> test fake edges.
 	AssertNoProdToTestOrCrossPkgTestEdges(t, db)
 
-	// 2. ZERO closure-collapse edge from Persist -> UnrelatedClosureOwner.
+	// 2. Positive production edges MUST exist (non-vacuous check) while ZERO
+	// closure-collapse or prod->test edges exist.
 	mcp := StartMCP(t, bin, eshuHome, repo.Root, MCPOptions{
 		Surface:   "full",
 		Shape:     "structured",
 		AutoIndex: boolPtr(false),
 	})
 	callees := mcp.MustCallTool("get_callees", map[string]any{"symbol": "Persist", "max_depth": 1})
+	sawRealSave := false
 	for _, it := range Items(t, callees.Data, "items") {
 		sym, _ := it["symbol"].(map[string]any)
+		if StrField(sym, "name") == "Save" && StrField(sym, "receiver") == "RealStore" && StrField(sym, "path") == "pkg/store/store.go" {
+			sawRealSave = true
+		}
 		if StrField(sym, "name") == "UnrelatedClosureOwner" {
 			t.Errorf("closure-collapse regression: Persist has bogus CALLS edge to UnrelatedClosureOwner: %+v", it)
 		}
 		if strings.HasSuffix(StrField(sym, "path"), "_test.go") {
 			t.Errorf("prod->test fake blowup: Persist calls test symbol %+v", sym)
 		}
+	}
+	if !sawRealSave {
+		t.Errorf("expected positive compiler_go CALLS edge Persist -> RealStore.Save; callees=%+v", callees.Data["items"])
+	}
+
+	runCallees := mcp.MustCallTool("get_callees", map[string]any{"symbol": "Run", "max_depth": 1})
+	sawPersist := false
+	for _, it := range Items(t, runCallees.Data, "items") {
+		sym, _ := it["symbol"].(map[string]any)
+		if StrField(sym, "name") == "Persist" && StrField(sym, "path") == "pkg/store/store.go" {
+			sawPersist = true
+		}
+	}
+	if !sawPersist {
+		t.Errorf("expected positive compiler_go CALLS edge Run -> Persist; callees=%+v", runCallees.Data["items"])
 	}
 }

@@ -350,15 +350,28 @@ func setEnvVar(env []string, key, val string) []string {
 }
 
 func stripGitEnv(env []string) []string {
-	out := make([]string, 0, len(env))
+	out := make([]string, 0, len(env)+2)
 	for _, kv := range env {
 		key, _, _ := strings.Cut(kv, "=")
-		switch key {
-		case "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE":
+		switch {
+		case key == "GIT_DIR",
+			key == "GIT_WORK_TREE",
+			key == "GIT_INDEX_FILE",
+			key == "GIT_COMMON_DIR",
+			key == "GIT_OBJECT_DIRECTORY",
+			key == "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+			key == "GIT_NAMESPACE",
+			key == "GIT_CONFIG_GLOBAL",
+			key == "GIT_CONFIG_SYSTEM",
+			key == "GIT_CONFIG_NOSYSTEM",
+			key == "GIT_CONFIG_COUNT",
+			strings.HasPrefix(key, "GIT_CONFIG_KEY_"),
+			strings.HasPrefix(key, "GIT_CONFIG_VALUE_"):
 			continue
 		default:
 			out = append(out, kv)
 		}
 	}
+	out = append(out, "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_CONFIG_NOSYSTEM=1")
 	return out
 }

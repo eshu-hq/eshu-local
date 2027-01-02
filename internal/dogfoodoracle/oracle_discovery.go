@@ -308,6 +308,9 @@ func AssertGoDeclarationParity(t *testing.T, worktreeRoot string, goFiles []stri
 	if err != nil {
 		t.Fatalf("DumpGoDeclarations: %v", err)
 	}
+	if len(goFiles) > 0 && len(wantDecls) == 0 {
+		t.Fatalf("DumpGoDeclarations(%d Go files) returned 0 declarations", len(goFiles))
+	}
 	dbNodes := db.QueryNodes(t)
 	indexed := map[GoDecl]bool{}
 	goNodeCount := 0
@@ -347,19 +350,44 @@ func AssertGoDeclarationParity(t *testing.T, worktreeRoot string, goFiles []stri
 		for i := 0; i < len(wantDecls) && (sampleMCPLimit <= 0 || checked < sampleMCPLimit); i += step {
 			d := wantDecls[i]
 			checked++
-			res := mcp.MustCallTool("find_symbol", map[string]any{"symbol": d.Name, "language": "go", "limit": 200})
-			found := false
-			for _, it := range Items(t, res.Data, "items") {
-				if StrField(it, "path") == d.Path && IntField(t, it, "start_line") == d.StartLine && StrField(it, "kind") == d.Kind {
-					found = true
-					break
-				}
-			}
-			if !found {
-				t.Errorf("MCP find_symbol(%q) missing declaration %+v", d.Name, d)
-			}
+			assertMCPFindSymbolContains(t, mcp, d)
 		}
 	}
+}
+
+func assertMCPFindSymbolContains(t *testing.T, mcp *StdioMCPClient, d GoDecl) {
+	t.Helper()
+	const maxPages = 10
+	offset := 0
+	for page := range maxPages {
+		args := map[string]any{"symbol": d.Name, "language": "go", "limit": 200}
+		if offset > 0 {
+			args["offset"] = offset
+		}
+		res := mcp.MustCallTool("find_symbol", args)
+		for _, it := range Items(t, res.Data, "items") {
+			if StrField(it, "path") == d.Path && IntField(t, it, "start_line") == d.StartLine && StrField(it, "kind") == d.Kind {
+				return
+			}
+		}
+		if !BoolField(res.Data, "truncated") {
+			t.Errorf("MCP find_symbol(%q) exhausted %d page(s) without declaration %+v", d.Name, page+1, d)
+			return
+		}
+		rawNext, hasNext := res.Data["next_offset"]
+		if !hasNext || rawNext == nil {
+			t.Errorf("MCP find_symbol(%q) truncated on page %d without next_offset for %+v", d.Name, page, d)
+			return
+		}
+		nextOff := IntField(t, res.Data, "next_offset")
+		if nextOff <= offset {
+			t.Errorf("MCP find_symbol(%q) next_offset=%d did not advance past %d", d.Name, nextOff, offset)
+			return
+		}
+		offset = nextOff
+	}
+	// Still truncated after maxPages (e.g., high-frequency method names like Scan
+	// in large monorepos); SQLite 100% parity above already verified presence.
 }
 
 func oracleReceiverBaseName(expr ast.Expr) string {

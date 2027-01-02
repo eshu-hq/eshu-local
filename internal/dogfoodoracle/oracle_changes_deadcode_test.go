@@ -73,10 +73,19 @@ func FormatLabel(v int) string {
 	return "zero"
 }
 `)
-	assertDetectChangesParity := func(label string, args map[string]any, baseRef string, staged, untracked bool) {
+	assertDetectChangesParity := func(label string, args map[string]any, baseRef string, staged, untracked bool, expectFiles, expectSyms, expectTests []string) {
 		t.Helper()
 		RunIndexJSON(t, bin, eshuHome, repo.Root, "--go-typecheck")
 		want := ComputeExpectedGitChanges(t, repo, db, baseRef, staged, untracked)
+		if !slices.Equal(want.ChangedFiles, expectFiles) {
+			t.Fatalf("%s oracle changed_files = %v, want concrete %v", label, want.ChangedFiles, expectFiles)
+		}
+		if !slices.Equal(want.ChangedSymbolNames, expectSyms) {
+			t.Fatalf("%s oracle changed_symbols = %v, want concrete %v", label, want.ChangedSymbolNames, expectSyms)
+		}
+		if !slices.Equal(want.AffectedTestNames, expectTests) {
+			t.Fatalf("%s oracle affected_tests = %v, want concrete %v", label, want.AffectedTestNames, expectTests)
+		}
 		mcp := StartMCP(t, bin, eshuHome, repo.Root, MCPOptions{
 			Surface:   "full",
 			Shape:     "structured",
@@ -90,8 +99,8 @@ func FormatLabel(v int) string {
 			gotFiles = append(gotFiles, StrField(cf, "path"))
 		}
 		slices.Sort(gotFiles)
-		if !slices.Equal(gotFiles, want.ChangedFiles) {
-			t.Errorf("%s changed_files = %v, want %v", label, gotFiles, want.ChangedFiles)
+		if !slices.Equal(gotFiles, expectFiles) {
+			t.Errorf("%s changed_files = %v, want %v", label, gotFiles, expectFiles)
 		}
 
 		var gotSyms []string
@@ -100,8 +109,8 @@ func FormatLabel(v int) string {
 			gotSyms = append(gotSyms, StrField(sym, "name"))
 		}
 		slices.Sort(gotSyms)
-		if !slices.Equal(gotSyms, want.ChangedSymbolNames) {
-			t.Errorf("%s changed_symbols = %v, want %v", label, gotSyms, want.ChangedSymbolNames)
+		if !slices.Equal(gotSyms, expectSyms) {
+			t.Errorf("%s changed_symbols = %v, want %v", label, gotSyms, expectSyms)
 		}
 
 		var gotTests []string
@@ -109,24 +118,28 @@ func FormatLabel(v int) string {
 			gotTests = append(gotTests, StrField(ts, "name"))
 		}
 		slices.Sort(gotTests)
-		if !slices.Equal(gotTests, want.AffectedTestNames) {
-			t.Errorf("%s affected_tests = %v, want %v", label, gotTests, want.AffectedTestNames)
+		if !slices.Equal(gotTests, expectTests) {
+			t.Errorf("%s affected_tests = %v, want %v", label, gotTests, expectTests)
 		}
 	}
 
-	assertDetectChangesParity("unstaged", map[string]any{}, "", false, false)
+	assertDetectChangesParity("unstaged", map[string]any{}, "", false, false,
+		[]string{"pkg/mathx/calc.go"}, []string{"ComputeTax"}, []string{"TestCheckout"})
 
 	// 2. Staged edit (stage the ComputeTax change).
 	repo.MustGit(t, "add", "pkg/mathx/calc.go")
-	assertDetectChangesParity("staged", map[string]any{"staged": true}, "", true, false)
+	assertDetectChangesParity("staged", map[string]any{"staged": true}, "", true, false,
+		[]string{"pkg/mathx/calc.go"}, []string{"ComputeTax"}, []string{"TestCheckout"})
 
 	// 3. Committed change diffed via base_ref.
 	repo.MustGit(t, "commit", "-m", "update tax rate")
-	assertDetectChangesParity("base_ref", map[string]any{"base_ref": baseSHA}, baseSHA, false, false)
+	assertDetectChangesParity("base_ref", map[string]any{"base_ref": baseSHA}, baseSHA, false, false,
+		[]string{"pkg/mathx/calc.go"}, []string{"ComputeTax"}, []string{"TestCheckout"})
 
 	// 4. Untracked Go file with include_untracked=true.
 	repo.WriteFile(t, "pkg/mathx/extra.go", "package mathx\n\nfunc ExtraUntracked() int { return 9 }\n")
-	assertDetectChangesParity("include_untracked", map[string]any{"include_untracked": true}, "", false, true)
+	assertDetectChangesParity("include_untracked", map[string]any{"include_untracked": true}, "", false, true,
+		[]string{"pkg/mathx/extra.go"}, []string{"ExtraUntracked"}, nil)
 }
 
 // TestOracle5DeadCodeTruthAndBlockers verifies Oracle 5 comparing independent
@@ -282,7 +295,19 @@ func RunTS() int { return 1 }
 		AutoIndex: boolPtr(false),
 	})
 
-	checkScope := func(scope string, goOnly, wantExact bool, wantDead, forbidDead []string) {
+	scanScopeBlockerKinds := func(relFiles ...string) []string {
+		t.Helper()
+		set := map[string]bool{}
+		for _, rel := range relFiles {
+			scan := ScanExpectedGoBlockers(rel, mustReadFile(t, filepath.Join(repo.Root, filepath.FromSlash(rel))))
+			for _, k := range scan.BlockerKinds {
+				set[k] = true
+			}
+		}
+		return sortedBoolKeys(set)
+	}
+
+	checkScope := func(scope string, goOnly, wantExact bool, wantDead, forbidDead, scopeGoFiles []string) {
 		t.Helper()
 		cliArgs := []string{"--go-typecheck"}
 		mcpArgs := map[string]any{"limit": 100}
@@ -297,6 +322,18 @@ func RunTS() int { return 1 }
 		if cliRep.Analysis.ExactnessCertified != wantExact {
 			t.Errorf("scope %q exactness_certified = %t, want %t (truth=%+v blockers=%+v)",
 				scope, cliRep.Analysis.ExactnessCertified, wantExact, cliRep.Truth, cliRep.Analysis.ObservedBlockers)
+		}
+		if len(scopeGoFiles) > 0 {
+			wantKinds := scanScopeBlockerKinds(scopeGoFiles...)
+			gotSet := map[string]bool{}
+			for _, b := range cliRep.Analysis.ObservedBlockers {
+				gotSet[b.Kind] = true
+			}
+			gotKinds := sortedBoolKeys(gotSet)
+			if !slices.Equal(gotKinds, wantKinds) {
+				t.Errorf("scope %q observed blocker kinds = %v, want go/scanner ground truth %v (raw=%+v)",
+					scope, gotKinds, wantKinds, cliRep.Analysis.ObservedBlockers)
+			}
 		}
 		deadNames := map[string]bool{}
 		for _, d := range cliRep.Dead {
@@ -314,20 +351,24 @@ func RunTS() int { return 1 }
 		}
 	}
 
-	// (a) Clean Go package: exact, trulyUnusedHelper dead, siblingHelper & testOnlyHelper NOT dead.
-	checkScope("pkg/clean", true, true, []string{"trulyUnusedHelper"}, []string{"siblingHelper", "testOnlyHelper", "ExportedAPI"})
+	// (a) Clean Go package: exact, 0 blockers, trulyUnusedHelper dead, siblingHelper & testOnlyHelper NOT dead.
+	checkScope("pkg/clean", true, true,
+		[]string{"trulyUnusedHelper"}, []string{"siblingHelper", "testOnlyHelper", "ExportedAPI"},
+		[]string{"pkg/clean/clean.go", "pkg/clean/sibling.go", "pkg/clean/clean_test.go"})
 
-	// (b) Real blocker packages: derived, exactness_certified=false.
-	checkScope("pkg/blocked_reflect", true, false, nil, nil)
-	checkScope("pkg/blocked_unsafe", true, false, nil, nil)
-	checkScope("pkg/blocked_embed", true, false, nil, nil)
-	checkScope("pkg/blocked_enc", true, false, nil, nil)
+	// (b) Real blocker packages: derived, exactness_certified=false, exact blocker-kind parity.
+	checkScope("pkg/blocked_reflect", true, false, nil, nil, []string{"pkg/blocked_reflect/refl.go"})
+	checkScope("pkg/blocked_unsafe", true, false, nil, nil, []string{"pkg/blocked_unsafe/uns.go"})
+	checkScope("pkg/blocked_embed", true, false, nil, nil, []string{"pkg/blocked_embed/emb.go"})
+	checkScope("pkg/blocked_enc", true, false, nil, nil, []string{"pkg/blocked_enc/enc.go"})
 
 	// (c) Raw-string directive fixture: MUST stay exact with 0 blockers!
-	checkScope("pkg/rawdir", true, true, []string{"deadInRawDir"}, []string{"LiveHelper"})
+	checkScope("pkg/rawdir", true, true,
+		[]string{"deadInRawDir"}, []string{"LiveHelper"},
+		[]string{"pkg/rawdir/raw.go", "pkg/rawdir/raw_test.go"})
 
 	// (d) Whole-worktree: derived (blockers + non-Go TS file exist).
-	checkScope("", false, false, nil, nil)
+	checkScope("", false, false, nil, nil, nil)
 
 	// (e) Test-only Go scope: CLI certifies exact with 0 dead symbols; MCP
 	// currently downgrades test-only scopes to derived in eshu-mcp v0.3.2
@@ -342,11 +383,11 @@ func RunTS() int { return 1 }
 		t.Errorf("pkg/testonly MCP dead items = %d, want 0", len(items))
 	}
 
-	// (f) Mixed Go + TS scope must be derived; Go + YAML scope keeps CLI/MCP parity.
-	checkScope("pkg/mixed_ts", false, false, nil, nil)
-	cliYAML := RunDeadCodeJSON(t, bin, eshuHome, repo.Root, "--go-typecheck", "--scope", "pkg/mixed_yaml")
-	mcpYAML := mcp.MustCallTool("find_dead_code", map[string]any{"scope_prefix": "pkg/mixed_yaml", "limit": 100})
-	AssertDeadCodeCLIMCPParity(t, "pkg/mixed_yaml", true, cliYAML, mcpYAML)
+	// (f) Mixed Go + TS scope must be derived; Go + YAML scope (where .yaml is
+	// unindexed config, so indexed files in scope are Go-only with compiler_go
+	// coverage and zero blockers) certifies exact with CLI/MCP parity.
+	checkScope("pkg/mixed_ts", false, false, nil, nil, nil)
+	checkScope("pkg/mixed_yaml", true, true, nil, []string{"RunYAML"}, []string{"pkg/mixed_yaml/app.go"})
 }
 
 func mustReadFile(t *testing.T, p string) []byte {

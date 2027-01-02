@@ -204,6 +204,9 @@ func TestOracle6HooksInstallAndContainment(t *testing.T) {
 // triggers re-extraction of non-Go files without requiring --full.
 func TestOracle6CGONoCGOBinarySwap(t *testing.T) {
 	t.Parallel()
+	if !CGOEnabled() && strings.TrimSpace(os.Getenv("ESHU_ORACLE_CROSS_MODE")) == "" {
+		t.Skip("CGO<->NoCGO binary swap runs in CGO_ENABLED=1 lane; set ESHU_ORACLE_CROSS_MODE=1 to force in NoCGO lane")
+	}
 	curBin := OracleBinary(t)
 	altBin := strings.TrimSpace(os.Getenv("ESHU_ORACLE_ALT_BIN"))
 	altCGO := !CGOEnabled()
@@ -238,14 +241,24 @@ func TestOracle6CGONoCGOBinarySwap(t *testing.T) {
 		t.Fatalf("initial extractors = %v, want %q for both ts/py", ext1, wantCurExt)
 	}
 
-	// Re-index with alternate binary WITHOUT --full; extractor mismatch must re-extract!
+	// Swap to alternate binary WITHOUT --full; extractor mismatch must re-extract!
 	idx2 := RunIndexJSON(t, altBin, eshuHome, repo.Root)
 	if idx2.FilesIndexed < 2 {
-		t.Errorf("CGO<->NoCGO swap files_indexed = %d, want >= 2 re-extracted files", idx2.FilesIndexed)
+		t.Errorf("CGO->NoCGO swap files_indexed = %d, want >= 2 re-extracted files", idx2.FilesIndexed)
 	}
 	ext2 := db.QueryFileExtractors(t)
 	if ext2["src/app.ts"] != wantAltExt || ext2["src/app.py"] != wantAltExt {
 		t.Errorf("post-swap extractors = %v, want %q for both ts/py", ext2, wantAltExt)
+	}
+
+	// Swap back to original binary WITHOUT --full to prove full bidirectional swap.
+	idx3 := RunIndexJSON(t, curBin, eshuHome, repo.Root)
+	if idx3.FilesIndexed < 2 {
+		t.Errorf("NoCGO->CGO return swap files_indexed = %d, want >= 2 re-extracted files", idx3.FilesIndexed)
+	}
+	ext3 := db.QueryFileExtractors(t)
+	if ext3["src/app.ts"] != wantCurExt || ext3["src/app.py"] != wantCurExt {
+		t.Errorf("return-swap extractors = %v, want %q for both ts/py", ext3, wantCurExt)
 	}
 }
 

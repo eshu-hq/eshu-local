@@ -67,17 +67,17 @@ type MCPCallResult struct {
 
 // StdioMCPClient drives a real `eshu-local mcp` subprocess over raw stdio pipes.
 type StdioMCPClient struct {
-	t        *testing.T
-	cmd      *exec.Cmd
-	cancel   context.CancelFunc
-	stdin    io.WriteCloser
-	stdout   *bufio.Reader
-	stderrMu sync.Mutex
-	stderr   bytes.Buffer
-	stderrWg sync.WaitGroup
-	rawLines []string
-	nextID   int
-	closed   bool
+	t         *testing.T
+	cmd       *exec.Cmd
+	cancel    context.CancelFunc
+	stdin     io.WriteCloser
+	stdout    *bufio.Reader
+	stderrMu  sync.Mutex
+	stderr    bytes.Buffer
+	stderrWg  sync.WaitGroup
+	rawLines  []string
+	nextID    int
+	closeOnce sync.Once
 }
 
 // StartMCP spawns the real `eshu-local mcp` binary with isolated ESHU_HOME and
@@ -286,16 +286,25 @@ func (c *StdioMCPClient) StderrString() string {
 	return c.stderr.String()
 }
 
-// Close closes stdin and waits cleanly for the MCP subprocess to exit.
+// Close closes stdin, drains stderr before cmd.Wait (per os/exec.StderrPipe
+// contract), and cancels the subprocess context if exit exceeds the grace window.
 func (c *StdioMCPClient) Close() {
-	if c.closed {
-		return
-	}
-	c.closed = true
-	_ = c.stdin.Close()
-	_ = c.cmd.Wait()
-	c.stderrWg.Wait()
-	c.cancel()
+	c.closeOnce.Do(func() {
+		_ = c.stdin.Close()
+		drained := make(chan struct{})
+		go func() {
+			c.stderrWg.Wait()
+			close(drained)
+		}()
+		select {
+		case <-drained:
+		case <-time.After(5 * time.Second):
+			c.cancel()
+			<-drained
+		}
+		_ = c.cmd.Wait()
+		c.cancel()
+	})
 }
 
 // Items extracts a slice of JSON object maps from data[key].

@@ -15,7 +15,7 @@ Every test builds and executes the real `eshu-local` binary in an isolated tempo
 | **5** | `find_dead_code` MCP vs CLI `--go-typecheck` | `go/scanner` + `go/ast` blocker scanner (skipping raw-string directives) across clean, blocked, raw-string, whole-worktree, test-only, and mixed Go+YAML scopes | `oracle_changes_deadcode.go`, `oracle_changes_deadcode_test.go` |
 | **6** | Dirty-tree lifecycle, hooks & CGO/NoCGO swap | Freshness transitions, `file_exactness` retraction on edited + untouched re-resolved caller files, fenced `hooks install` + `core.hooksPath` containment, CGO <-> NoCGO re-extraction | `oracle_lifecycle_stdio.go`, `oracle_lifecycle_stdio_test.go` |
 | **7** | Stdio framing, surfaces & byte budgets | Pure JSON-RPC stdout under `ESHU_LOG_LEVEL=debug`, `>4 MiB` line `-32700`, `core_router`/`router`/`full`, `structured`/`dual`, `get_repo_map <= 6,000 B`, oversized `find_symbol` / `find_dead_code <= 65,536 B` + disjoint `next_offset` pagination | `oracle_lifecycle_stdio.go`, `oracle_lifecycle_stdio_test.go` |
-| **8** | SCIP precedence & exactness | `scip > compiler_go > heuristic`, canonical SCIP v0.10 fixture + synthetic wire SCIP, `exact` iff `all_hops_scip`, mixed chain `derived`, definition-only SCIP non-certification | `oracle_callgraph.go`, `oracle_callgraph_test.go` |
+| **8** | SCIP precedence & exactness | `scip > compiler_go > heuristic`, canonical SCIP v0.10 fixture + synthetic wire SCIP, `exact` iff `all_hops_scip`, mixed chain `derived`, definition-only SCIP non-certification | `oracle_callgraph.go`, `oracle_scip_test.go` |
 
 ## Running
 

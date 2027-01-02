@@ -139,10 +139,28 @@ func TestOracle8SCIPPrecedenceAndExactness(t *testing.T) {
 		RunIndexJSON(t, bin, eshuHome, repo.Root, "--scip", scipPath)
 		db := OpenGraphDB(t, eshuHome, repo.Root)
 
-		// Definition-only SCIP document with surviving heuristic edges must NOT certify file_exactness.
+		// Assert positive SCIP certification on pkg/b.go and non-certification on pkg/defonly.go.
 		exactness := db.QueryFileExactness(t)
+		if got := exactness["pkg/b.go"]; got != "scip" {
+			t.Errorf("file_exactness[pkg/b.go] = %q, want scip", got)
+		}
 		if cov, hasCov := exactness["pkg/defonly.go"]; hasCov {
 			t.Errorf("definition-only SCIP with surviving heuristic edge falsely certified file_exactness[pkg/defonly.go]=%q", cov)
+		}
+
+		// Assert heuristic CALLS edge DefOnlyCaller -> DefOnlyCallee survived on pkg/defonly.go.
+		sawHeuristicDefOnly := false
+		for _, e := range db.QueryEdges(t) {
+			if e.SourcePath == "pkg/defonly.go" && e.EdgeKind == "CALLS" &&
+				strings.HasSuffix(e.SourceUID, ":DefOnlyCaller") &&
+				strings.HasSuffix(e.TargetUID, ":DefOnlyCallee") &&
+				e.ResolutionMethod != "scip" && e.ResolutionMethod != "compiler_go" {
+				sawHeuristicDefOnly = true
+				break
+			}
+		}
+		if !sawHeuristicDefOnly {
+			t.Errorf("expected surviving heuristic CALLS edge DefOnlyCaller -> DefOnlyCallee on pkg/defonly.go")
 		}
 
 		mcp := StartMCP(t, bin, eshuHome, repo.Root, MCPOptions{
@@ -150,19 +168,30 @@ func TestOracle8SCIPPrecedenceAndExactness(t *testing.T) {
 			Shape:     "structured",
 			AutoIndex: boolPtr(false),
 		})
-		// Pure SCIP 1-hop chain Mid -> Leaf is exact.
+		// Pure SCIP 1-hop chain Mid -> Leaf is exact and non-empty.
 		exactChain := mcp.MustCallTool("find_function_call_chain", map[string]any{
 			"start": "Mid", "end": "Leaf", "max_depth": 3,
 		})
 		if level := StrField(exactChain.Truth, "level"); level != "exact" {
 			t.Errorf("all-SCIP chain Mid->Leaf truth.level = %q, want exact (truth=%+v)", level, exactChain.Truth)
 		}
-		// Mixed chain Entry -(heuristic)-> Mid -(scip)-> Leaf must stay derived.
+		exactChains := Items(t, exactChain.Data, "chains")
+		if len(exactChains) == 0 {
+			t.Fatalf("all-SCIP chain Mid->Leaf returned 0 chains")
+		}
+		AssertCallChainValid(t, exactChains[0], "Mid", "Leaf", db)
+
+		// Mixed chain Entry -(heuristic)-> Mid -(scip)-> Leaf must stay derived and non-empty.
 		mixedChain := mcp.MustCallTool("find_function_call_chain", map[string]any{
 			"start": "Entry", "end": "Leaf", "max_depth": 4,
 		})
 		if level := StrField(mixedChain.Truth, "level"); level != "derived" {
 			t.Errorf("mixed heuristic+SCIP chain Entry->Leaf truth.level = %q, want derived (truth=%+v)", level, mixedChain.Truth)
 		}
+		mixedChains := Items(t, mixedChain.Data, "chains")
+		if len(mixedChains) == 0 {
+			t.Fatalf("mixed heuristic+SCIP chain Entry->Leaf returned 0 chains")
+		}
+		AssertCallChainValid(t, mixedChains[0], "Entry", "Leaf", db)
 	})
 }

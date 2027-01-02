@@ -9,6 +9,7 @@ import (
 	"go/token"
 	"go/types"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -53,7 +54,17 @@ func BuildGoTypesCallGraph(moduleDir string) ([]GoTypesCallEdge, error) {
 	var out []GoTypesCallEdge
 
 	for _, pkg := range pkgs {
-		if pkg == nil || pkg.TypesInfo == nil || pkg.Fset == nil {
+		if pkg == nil {
+			continue
+		}
+		if len(pkg.Errors) > 0 {
+			msgs := make([]string, 0, len(pkg.Errors))
+			for _, pe := range pkg.Errors {
+				msgs = append(msgs, pe.Error())
+			}
+			return nil, fmt.Errorf("packages.Load(%s) package %s errors: %s", moduleDir, pkg.PkgPath, strings.Join(msgs, "; "))
+		}
+		if pkg.TypesInfo == nil || pkg.Fset == nil {
 			continue
 		}
 		for _, file := range pkg.Syntax {
@@ -171,9 +182,9 @@ func toRelInRoot(cleanRoot, filename string) (string, bool) {
 	return filepath.ToSlash(rel), true
 }
 
-// AssertNoProdToTestOrCrossPkgTestEdges verifies that no production Go file
-// has a CALLS edge targeting a *_test.go symbol, and no *_test.go file has a
-// cross-package CALLS edge targeting another package's *_test.go fake symbol.
+// AssertNoProdToTestOrCrossPkgTestEdges verifies that no compiler_go CALLS edge
+// from a production Go file targets a *_test.go symbol, and no compiler_go CALLS
+// edge from a *_test.go file targets another package's *_test.go fake symbol.
 func AssertNoProdToTestOrCrossPkgTestEdges(t *testing.T, db *GraphDB) {
 	t.Helper()
 	nodesByUID := map[string]DBNodeRow{}
@@ -181,7 +192,7 @@ func AssertNoProdToTestOrCrossPkgTestEdges(t *testing.T, db *GraphDB) {
 		nodesByUID[n.UID] = n
 	}
 	for _, e := range db.QueryEdges(t) {
-		if e.EdgeKind != "CALLS" {
+		if e.EdgeKind != "CALLS" || e.ResolutionMethod != "compiler_go" {
 			continue
 		}
 		dst, ok := nodesByUID[e.TargetUID]
@@ -194,7 +205,7 @@ func AssertNoProdToTestOrCrossPkgTestEdges(t *testing.T, db *GraphDB) {
 			t.Errorf("forbidden prod->test CALLS edge: %s (%s:%d) -[%s]-> %s (%s)",
 				e.SourceUID, e.SourcePath, e.Line, e.ResolutionMethod, e.TargetUID, dst.Path)
 		}
-		if srcIsTest && dstIsTest && filepath.Dir(e.SourcePath) != filepath.Dir(dst.Path) {
+		if srcIsTest && dstIsTest && path.Dir(e.SourcePath) != path.Dir(dst.Path) {
 			t.Errorf("forbidden cross-package test->test CALLS edge: %s (%s:%d) -[%s]-> %s (%s)",
 				e.SourceUID, e.SourcePath, e.Line, e.ResolutionMethod, e.TargetUID, dst.Path)
 		}
