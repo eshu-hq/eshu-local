@@ -38,7 +38,7 @@ func extractImplementsAndExternalRoots(
 	pkgs []*packages.Package,
 	resolver *nodeResolver,
 ) ([]workspaceConcreteType, []Edge, []RootHint, error) {
-	concretes, wsIfaces, extIfaces, errIface := collectTypesForImplements(pkgs, resolver)
+	concretes, extraDispatch, wsIfaces, extIfaces, errIface := collectTypesForImplements(pkgs, resolver)
 	genericInsts := collectGenericInstantiations(pkgs)
 	var edges []Edge
 	var roots []RootHint
@@ -71,7 +71,7 @@ func extractImplementsAndExternalRoots(
 			if !concreteSatisfiesInterface(c, wsIface.iface, insts) {
 				continue
 			}
-			if !c.isGeneric {
+			if !c.isGeneric && (isGoTestPath(c.path) || !isGoTestPath(wsIface.path)) {
 				edges = append(edges, Edge{
 					SourceUID:  c.uid,
 					TargetUID:  wsIface.uid,
@@ -112,7 +112,13 @@ func extractImplementsAndExternalRoots(
 		}
 	}
 
-	return concretes, edges, roots, nil
+	dispatchConcretes := concretes
+	if len(extraDispatch) > 0 {
+		dispatchConcretes = make([]workspaceConcreteType, 0, len(concretes)+len(extraDispatch))
+		dispatchConcretes = append(dispatchConcretes, concretes...)
+		dispatchConcretes = append(dispatchConcretes, extraDispatch...)
+	}
+	return dispatchConcretes, edges, roots, nil
 }
 
 func collectTestTypeInterfaceMethodRefs(
@@ -192,15 +198,14 @@ func collectErrorTypeExportedMethodRoots(c workspaceConcreteType, resolver *node
 func collectTypesForImplements(
 	pkgs []*packages.Package,
 	resolver *nodeResolver,
-) ([]workspaceConcreteType, []namedInterfaceInfo, []namedInterfaceInfo, *types.Interface) {
+) (
+	concretes, extraDispatch []workspaceConcreteType,
+	wsIfaces, extIfaces []namedInterfaceInfo,
+	errIface *types.Interface,
+) {
 	seenConcrete := make(map[string]int)
 	seenWSIface := make(map[string]struct{})
 	seenExtIface := make(map[string]struct{})
-
-	var concretes []workspaceConcreteType
-	var wsIfaces []namedInterfaceInfo
-	var extIfaces []namedInterfaceInfo
-	var errIface *types.Interface
 
 	if errObj := types.Universe.Lookup("error"); errObj != nil {
 		if ei, ok := errObj.Type().Underlying().(*types.Interface); ok && ei.NumMethods() > 0 {
@@ -245,15 +250,37 @@ func collectTypesForImplements(
 		addExternalInterfaceInfo(synth)
 	}
 
-	for _, pkg := range pkgs {
-		if pkg == nil || pkg.Types == nil || pkg.Fset == nil {
-			continue
+	// Visit non-test packages before test-variant packages so concretes always
+	// holds the pure production method set for IMPLEMENTS/root checks, while
+	// test-only methods attached to production structs go only to extraDispatch.
+	for _, wantTestVariant := range []bool{false, true} {
+		for _, pkg := range pkgs {
+			if pkg == nil || pkg.Types == nil || pkg.Fset == nil {
+				continue
+			}
+			if packageHasTestFiles(pkg) != wantTestVariant {
+				continue
+			}
+			collectPackageDeclaredTypes(pkg, resolver, seenConcrete, seenWSIface, &concretes, &extraDispatch, &wsIfaces)
+			collectPackageExternalInterfaces(pkg, resolver, addExternalInterface)
 		}
-		collectPackageDeclaredTypes(pkg, resolver, seenConcrete, seenWSIface, &concretes, &wsIfaces)
-		collectPackageExternalInterfaces(pkg, resolver, addExternalInterface)
 	}
 
-	return concretes, wsIfaces, extIfaces, errIface
+	return concretes, extraDispatch, wsIfaces, extIfaces, errIface
+}
+
+func packageHasTestFiles(pkg *packages.Package) bool {
+	for _, f := range pkg.CompiledGoFiles {
+		if isGoTestPath(f) {
+			return true
+		}
+	}
+	for _, f := range pkg.GoFiles {
+		if isGoTestPath(f) {
+			return true
+		}
+	}
+	return false
 }
 
 func collectPackageDeclaredTypes(
@@ -261,7 +288,7 @@ func collectPackageDeclaredTypes(
 	resolver *nodeResolver,
 	seenConcrete map[string]int,
 	seenWSIface map[string]struct{},
-	concretes *[]workspaceConcreteType,
+	concretes, extraDispatch *[]workspaceConcreteType,
 	wsIfaces *[]namedInterfaceInfo,
 ) {
 	scope := pkg.Types.Scope()
@@ -310,7 +337,7 @@ func collectPackageDeclaredTypes(
 		}
 		if idx, dup := seenConcrete[uid]; dup {
 			if len(methodSet) > len((*concretes)[idx].methodSet) {
-				(*concretes)[idx] = entry
+				*extraDispatch = append(*extraDispatch, entry)
 			}
 			continue
 		}

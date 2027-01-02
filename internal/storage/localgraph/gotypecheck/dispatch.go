@@ -99,7 +99,8 @@ func extractWorkspaceInterfaceDispatch(
 			if sig, ok := implFn.Type().(*types.Signature); ok && sig.Recv() != nil {
 				recvType = sig.Recv().Type()
 			}
-			bridge, hasBridge := testReceiverTypeBridgeEdge(c.fset, recvType, uid, relPath, 0, resolver)
+			targetLine := c.fset.Position(implFn.Pos()).Line
+			bridge, hasBridge := testReceiverTypeBridgeEdge(c.fset, recvType, uid, relPath, targetLine, resolver)
 			targets = append(targets, resolvedConcreteTarget{
 				uid:           uid,
 				path:          relPath,
@@ -236,11 +237,7 @@ func extractNodeInterfaceDispatch(
 		for _, target := range lookupTargets(iface, selExpr.Sel.Name) {
 			if isDisallowedTestDispatchEdge(sourcePath, sourcePkgPath, target.path, target.pkgPath) {
 				if shouldBridgeDisallowedTestDispatch(sourcePath, sourcePkgPath, target.pkgPath) && target.hasTypeBridge {
-					bridge := target.typeBridge
-					if bridge.Line == 0 {
-						bridge.Line = line
-					}
-					edges = append(edges, bridge)
+					edges = append(edges, target.typeBridge)
 				}
 				continue
 			}
@@ -411,12 +408,13 @@ func isDisallowedTestDispatchEdge(sourcePath, sourcePkgPath, targetPath, targetP
 // dispatch edge into a *_test.go target may still occur at test runtime and
 // therefore needs a test-side REFERENCES bridge for exactdeadcode soundness:
 //   - production file -> *_test.go
-//   - internal test package (foo) -> external test package (foo_test)
+//   - internal/external test package pair (foo <-> foo_test)
 func shouldBridgeDisallowedTestDispatch(sourcePath, sourcePkgPath, targetPkgPath string) bool {
 	if !isGoTestPath(sourcePath) {
 		return true
 	}
-	return sourcePkgPath != "" && targetPkgPath == sourcePkgPath+"_test"
+	return (sourcePkgPath != "" && targetPkgPath == sourcePkgPath+"_test") ||
+		(targetPkgPath != "" && sourcePkgPath == targetPkgPath+"_test")
 }
 
 // testReceiverTypeBridgeEdge anchors a suppressed interface method target in
@@ -428,7 +426,7 @@ func testReceiverTypeBridgeEdge(
 	fset *token.FileSet,
 	recvType types.Type,
 	targetUID, targetPath string,
-	siteLine int,
+	targetLine int,
 	resolver *nodeResolver,
 ) (Edge, bool) {
 	if recvType == nil || !isGoTestPath(targetPath) {
@@ -458,7 +456,7 @@ func testReceiverTypeBridgeEdge(
 			EdgeKind:   EdgeKindReferences,
 			SourcePath: targetPath,
 			TargetPath: targetPath,
-			Line:       siteLine,
+			Line:       targetLine,
 		}, true
 	}
 	return Edge{
