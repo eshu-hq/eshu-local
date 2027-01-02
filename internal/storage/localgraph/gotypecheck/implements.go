@@ -193,7 +193,7 @@ func collectTypesForImplements(
 	pkgs []*packages.Package,
 	resolver *nodeResolver,
 ) ([]workspaceConcreteType, []namedInterfaceInfo, []namedInterfaceInfo, *types.Interface) {
-	seenConcrete := make(map[string]struct{})
+	seenConcrete := make(map[string]int)
 	seenWSIface := make(map[string]struct{})
 	seenExtIface := make(map[string]struct{})
 
@@ -259,7 +259,8 @@ func collectTypesForImplements(
 func collectPackageDeclaredTypes(
 	pkg *packages.Package,
 	resolver *nodeResolver,
-	seenConcrete, seenWSIface map[string]struct{},
+	seenConcrete map[string]int,
+	seenWSIface map[string]struct{},
 	concretes *[]workspaceConcreteType,
 	wsIfaces *[]namedInterfaceInfo,
 ) {
@@ -294,22 +295,27 @@ func collectPackageDeclaredTypes(
 			})
 			continue
 		}
-		if _, dup := seenConcrete[uid]; dup {
-			continue
-		}
-		seenConcrete[uid] = struct{}{}
 		ptr := types.NewPointer(named)
-		*concretes = append(*concretes, workspaceConcreteType{
+		methodSet := collectMethodNames(named, ptr)
+		entry := workspaceConcreteType{
 			named:     named,
 			uid:       uid,
 			path:      relPath,
 			line:      line,
-			methodSet: collectMethodNames(named, ptr),
+			methodSet: methodSet,
 			fset:      pkg.Fset,
 			pkg:       pkg.Types,
 			ptrType:   ptr,
 			isGeneric: named.TypeParams().Len() > 0,
-		})
+		}
+		if idx, dup := seenConcrete[uid]; dup {
+			if len(methodSet) > len((*concretes)[idx].methodSet) {
+				(*concretes)[idx] = entry
+			}
+			continue
+		}
+		seenConcrete[uid] = len(*concretes)
+		*concretes = append(*concretes, entry)
 	}
 }
 

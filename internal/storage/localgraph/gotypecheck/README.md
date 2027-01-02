@@ -33,7 +33,7 @@ See `doc.go` for the full godoc contract.
 
 ## Dependencies
 
-- Go standard library (`go/ast`, `go/build/constraint`, `go/parser`, `go/token`, `go/types`).
+- Go standard library (`go/ast`, `go/build/constraint`, `go/parser`, `go/scanner`, `go/token`, `go/types`).
 - `golang.org/x/tools/go/packages`, `golang.org/x/tools/go/ssa`, `golang.org/x/tools/go/ssa/ssautil`, `golang.org/x/tools/go/callgraph`, `golang.org/x/tools/go/callgraph/rta`.
 
 Must remain 100% pure Go under `CGO_ENABLED=0` with zero `CgoFiles` and no

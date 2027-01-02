@@ -99,7 +99,7 @@ func extractWorkspaceInterfaceDispatch(
 			if sig, ok := implFn.Type().(*types.Signature); ok && sig.Recv() != nil {
 				recvType = sig.Recv().Type()
 			}
-			bridge, hasBridge := testReceiverTypeBridgeEdge(c.fset, recvType, uid, relPath, resolver)
+			bridge, hasBridge := testReceiverTypeBridgeEdge(c.fset, recvType, uid, relPath, 0, resolver)
 			targets = append(targets, resolvedConcreteTarget{
 				uid:           uid,
 				path:          relPath,
@@ -235,8 +235,12 @@ func extractNodeInterfaceDispatch(
 
 		for _, target := range lookupTargets(iface, selExpr.Sel.Name) {
 			if isDisallowedTestDispatchEdge(sourcePath, sourcePkgPath, target.path, target.pkgPath) {
-				if !isGoTestPath(sourcePath) && target.hasTypeBridge {
-					edges = append(edges, target.typeBridge)
+				if shouldBridgeDisallowedTestDispatch(sourcePath, sourcePkgPath, target.pkgPath) && target.hasTypeBridge {
+					bridge := target.typeBridge
+					if bridge.Line == 0 {
+						bridge.Line = line
+					}
+					edges = append(edges, bridge)
 				}
 				continue
 			}
@@ -403,14 +407,28 @@ func isDisallowedTestDispatchEdge(sourcePath, sourcePkgPath, targetPath, targetP
 	return path.Dir(sourcePath) != path.Dir(targetPath)
 }
 
-// testReceiverTypeBridgeEdge anchors a suppressed prod -> *_test.go interface
-// method target to its test receiver type node (typeUID -[REFERENCES]-> targetUID)
-// so exactdeadcode retains test-only reachability from Test* -> struct:Fake ->
-// method:Fake.M -> prodHelper without emitting any prod -> *_test.go edge.
+// shouldBridgeDisallowedTestDispatch reports whether a suppressed dynamic
+// dispatch edge into a *_test.go target may still occur at test runtime and
+// therefore needs a test-side REFERENCES bridge for exactdeadcode soundness:
+//   - production file -> *_test.go
+//   - internal test package (foo) -> external test package (foo_test)
+func shouldBridgeDisallowedTestDispatch(sourcePath, sourcePkgPath, targetPkgPath string) bool {
+	if !isGoTestPath(sourcePath) {
+		return true
+	}
+	return sourcePkgPath != "" && targetPkgPath == sourcePkgPath+"_test"
+}
+
+// testReceiverTypeBridgeEdge anchors a suppressed interface method target in
+// *_test.go so exactdeadcode retains test-only reachability without emitting
+// any prod -> *_test.go or cross-package test CALLS edge:
+//   - test-declared receiver type: typeUID -[REFERENCES]-> targetUID
+//   - production receiver type with test-only method: file:<targetPath> -[REFERENCES]-> targetUID
 func testReceiverTypeBridgeEdge(
 	fset *token.FileSet,
 	recvType types.Type,
 	targetUID, targetPath string,
+	siteLine int,
 	resolver *nodeResolver,
 ) (Edge, bool) {
 	if recvType == nil || !isGoTestPath(targetPath) {
@@ -430,8 +448,18 @@ func testReceiverTypeBridgeEdge(
 		return Edge{}, false
 	}
 	typeUID, typePath, typeLine, resolved := resolver.resolveTypeName(fset, named.Obj())
-	if !resolved || !isGoTestPath(typePath) {
+	if !resolved {
 		return Edge{}, false
+	}
+	if !isGoTestPath(typePath) {
+		return Edge{
+			SourceUID:  fileAnchorUID(targetPath),
+			TargetUID:  targetUID,
+			EdgeKind:   EdgeKindReferences,
+			SourcePath: targetPath,
+			TargetPath: targetPath,
+			Line:       siteLine,
+		}, true
 	}
 	return Edge{
 		SourceUID:  typeUID,

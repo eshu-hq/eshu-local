@@ -438,9 +438,10 @@ func buildCallGraphEdgeCached(
 		sourcePath = siteRelPath
 	}
 
-	if isDisallowedTestDispatchEdge(sourcePath, ssaFuncPkgPath(callerFn), targetPath, ssaFuncPkgPath(calleeFn)) {
-		if !isGoTestPath(sourcePath) {
-			return testReceiverTypeBridgeEdge(fset, ssaMethodRecvType(calleeFn), targetUID, targetPath, resolver)
+	srcPkg, dstPkg := ssaFuncPkgPath(callerFn), ssaFuncPkgPath(calleeFn)
+	if isDisallowedTestDispatchEdge(sourcePath, srcPkg, targetPath, dstPkg) {
+		if shouldBridgeDisallowedTestDispatch(sourcePath, srcPkg, dstPkg) {
+			return testReceiverTypeBridgeEdge(fset, ssaMethodRecvType(calleeFn), targetUID, targetPath, siteLine, resolver)
 		}
 		return Edge{}, false
 	}

@@ -305,3 +305,176 @@ func main() {
 		runCheck(t, baseFiles)
 	})
 }
+
+func runBothModes(t *testing.T, baseFiles map[string]string, mainGo string, check func(t *testing.T, files map[string]string)) {
+	t.Helper()
+	t.Run("rta_main_binary", func(t *testing.T) {
+		t.Parallel()
+		files := make(map[string]string, len(baseFiles)+1)
+		for k, v := range baseFiles {
+			files[k] = v
+		}
+		files["main.go"] = mainGo
+		check(t, files)
+	})
+	t.Run("library_workspace_dispatch", func(t *testing.T) {
+		t.Parallel()
+		check(t, baseFiles)
+	})
+}
+
+func TestAnalyzeInternalTestHelperDispatchesAnonInterfaceOnExternalTestDouble(t *testing.T) {
+	t.Parallel()
+
+	baseFiles := map[string]string{
+		"go.mod":         "module example.com/exthelper\n\ngo 1.24\n",
+		"store/store.go": "package store\n\nfunc ExportedEntry() {}\n\nfunc unexportedProdHelper() {}\n",
+		"store/helper_test.go": `package store
+
+func RunAnonHelper(v any) int {
+	if p, ok := v.(interface{ Ping() int }); ok {
+		return p.Ping()
+	}
+	return 0
+}
+
+func CallUnexportedProdHelper() { unexportedProdHelper() }
+`,
+		"store/external_test.go": `package store_test
+
+import (
+	"testing"
+
+	"example.com/exthelper/store"
+)
+
+type extAnonFake struct{}
+
+func (*extAnonFake) Ping() int {
+	store.CallUnexportedProdHelper()
+	return 1
+}
+
+func TestViaInternalHelper(t *testing.T) {
+	_ = store.RunAnonHelper(&extAnonFake{})
+}
+`,
+	}
+
+	mainGo := "package main\n\nimport \"example.com/exthelper/store\"\n\nfunc main() { store.ExportedEntry() }\n"
+	runBothModes(t, baseFiles, mainGo, func(t *testing.T, files map[string]string) {
+		t.Helper()
+		dir := t.TempDir()
+		writeFiles(t, dir, files)
+
+		res, err := Analyze(context.Background(), Options{WorktreeRoot: dir, IncludeTests: true})
+		if err != nil {
+			t.Fatalf("Analyze returned error: %v", err)
+		}
+		if len(res.Blockers) != 0 {
+			t.Fatalf("expected 0 blockers, got %+v", res.Blockers)
+		}
+		assertNoProdToTestEdges(t, res.Edges)
+		if hasEdge(res.Edges, "store/helper_test.go:function:RunAnonHelper", "store/external_test.go:method:extAnonFake.Ping", EdgeKindCalls) {
+			t.Errorf("unexpected cross-package test CALLS edge RunAnonHelper -> extAnonFake.Ping")
+		}
+
+		snap := buildExactDeadCodeSnapshotForTest(t, dir, res)
+		prodReport := exactdeadcode.Evaluate(snap, exactdeadcode.Options{})
+		if prodReport.Truth.Level != exactdeadcode.TruthExact {
+			t.Fatalf("Truth.Level = %q, want exact", prodReport.Truth.Level)
+		}
+		uid := "store/store.go:function:unexportedProdHelper"
+		if hasCandidateUID(prodReport.Dead, uid) {
+			t.Errorf("%s was falsely certified dead; dead=%+v", uid, prodReport.Dead)
+		}
+		if !hasCandidateUID(prodReport.TestOnlyConsumers, uid) {
+			t.Errorf("expected %s in TestOnlyConsumers, got %+v", uid, prodReport.TestOnlyConsumers)
+		}
+		withTests := exactdeadcode.Evaluate(snap, exactdeadcode.Options{IncludeTests: true})
+		if hasCandidateUID(withTests.Dead, "store/external_test.go:method:extAnonFake.Ping") {
+			t.Errorf("extAnonFake.Ping was falsely certified dead; dead=%+v", withTests.Dead)
+		}
+	})
+}
+
+func TestAnalyzeProdStructWithTestOnlyMethodPreservesSoundness(t *testing.T) {
+	t.Parallel()
+
+	baseFiles := map[string]string{
+		"go.mod":         "module example.com/prodmethodtest\n\ngo 1.24\n",
+		"iface/iface.go": "package iface\n\ntype Store interface { Save() }\n",
+		"prod/prod.go": `package prod
+
+import "example.com/prodmethodtest/iface"
+
+type RealStore struct{}
+
+func Persist(s iface.Store) {
+	if s != nil {
+		s.Save()
+	}
+}
+
+func PingAnon(v any) int {
+	if p, ok := v.(interface{ Ping() int }); ok {
+		return p.Ping()
+	}
+	return 0
+}
+
+func prodHelperFromTestMethod() {}
+
+func prodHelperFromAnonTestMethod() {}
+`,
+		"prod/prod_test.go": `package prod
+
+import "testing"
+
+func (*RealStore) Save() { prodHelperFromTestMethod() }
+
+func (*RealStore) Ping() int {
+	prodHelperFromAnonTestMethod()
+	return 1
+}
+
+func TestProdStructTestMethods(t *testing.T) {
+	Persist(&RealStore{})
+	_ = PingAnon(&RealStore{})
+}
+`,
+	}
+
+	mainGo := "package main\n\nimport \"example.com/prodmethodtest/prod\"\n\nfunc main() { prod.Persist(nil); _ = prod.PingAnon(&prod.RealStore{}) }\n"
+	runBothModes(t, baseFiles, mainGo, func(t *testing.T, files map[string]string) {
+		t.Helper()
+		dir := t.TempDir()
+		writeFiles(t, dir, files)
+
+		res, err := Analyze(context.Background(), Options{WorktreeRoot: dir, IncludeTests: true})
+		if err != nil {
+			t.Fatalf("Analyze returned error: %v", err)
+		}
+		if len(res.Blockers) != 0 {
+			t.Fatalf("expected 0 blockers, got %+v", res.Blockers)
+		}
+		assertNoProdToTestEdges(t, res.Edges)
+
+		snap := buildExactDeadCodeSnapshotForTest(t, dir, res)
+		prodReport := exactdeadcode.Evaluate(snap, exactdeadcode.Options{})
+		if prodReport.Truth.Level != exactdeadcode.TruthExact {
+			t.Fatalf("Truth.Level = %q, want exact", prodReport.Truth.Level)
+		}
+		for _, uid := range []string{
+			"prod/prod.go:function:prodHelperFromTestMethod",
+			"prod/prod.go:function:prodHelperFromAnonTestMethod",
+		} {
+			if hasCandidateUID(prodReport.Dead, uid) {
+				t.Errorf("%s was falsely certified dead; dead=%+v", uid, prodReport.Dead)
+			}
+			if !hasCandidateUID(prodReport.TestOnlyConsumers, uid) {
+				t.Errorf("expected %s in TestOnlyConsumers, got %+v", uid, prodReport.TestOnlyConsumers)
+			}
+		}
+	})
+}
