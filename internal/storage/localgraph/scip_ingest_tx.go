@@ -258,7 +258,14 @@ func (s *Store) commitSCIPEdgesTx(
 			}
 		}
 
-		if err := upsertSCIPExactnessTx(ctx, tx, worktreeID, activeCovered, currentHashes, indexedAt); err != nil {
+		exactCovered, retractSCIP, err := filterSCIPExactnessPathsTx(ctx, tx, worktreeID, activeCovered, edgesBySource)
+		if err != nil {
+			return s.wrapDBErr("filter scip exactness paths", err)
+		}
+		if err := retractStaleSCIPExactnessTx(ctx, tx, worktreeID, retractSCIP); err != nil {
+			return s.wrapDBErr("retract stale scip file_exactness", err)
+		}
+		if err := upsertSCIPExactnessTx(ctx, tx, worktreeID, exactCovered, currentHashes, indexedAt); err != nil {
 			return s.wrapDBErr("upsert scip file_exactness", err)
 		}
 		if err := upsertSCIPMetaTx(ctx, tx, worktreeID, indexSHA, indexedAt, toolName, activeCovered); err != nil {
@@ -305,18 +312,19 @@ func upsertSCIPMetaTx(
 }
 
 // upsertSCIPExactnessTx records canonical scip coverage in file_exactness
-// for every committed SCIP-covered file. The legacy
+// for the exact-covered file subset (exactCovered) whose edges are fully
+// SCIP-backed, rather than every raw activeCovered file. The legacy
 // scip_covered_files:<wt> meta row is retained separately for backward-compatible
 // readers; exactdeadcode reads file_exactness exclusively.
 func upsertSCIPExactnessTx(
 	ctx context.Context,
 	tx *sql.Tx,
 	worktreeID string,
-	activeCovered []string,
+	exactCovered []string,
 	currentHashes map[string]string,
 	analyzedAt string,
 ) error {
-	if len(activeCovered) == 0 {
+	if len(exactCovered) == 0 {
 		return nil
 	}
 	stmt, err := tx.PrepareContext(ctx, `
@@ -333,7 +341,7 @@ func upsertSCIPExactnessTx(
 	defer func() {
 		_ = stmt.Close()
 	}()
-	for _, p := range activeCovered {
+	for _, p := range exactCovered {
 		hash, ok := currentHashes[p]
 		if !ok || hash == "" {
 			continue

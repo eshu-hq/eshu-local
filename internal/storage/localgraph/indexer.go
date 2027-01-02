@@ -113,6 +113,16 @@ func (s *Store) IndexWorktree(ctx context.Context, opts IndexOptions) (IndexStat
 	if err != nil {
 		return IndexStats{}, err
 	}
+	prevGoModSig, err := s.loadGoModulesSignature(ctx, id.WorktreeID)
+	if err != nil {
+		return IndexStats{}, err
+	}
+	goModSig := goModulesSignature(disc.goModulePaths)
+	goMods := goModuleResolutionState{
+		paths:   disc.goModulePaths,
+		sig:     goModSig,
+		changed: len(existingStats) > 0 && prevGoModSig != goModSig,
+	}
 	effectiveFull := opts.Full || inProgress
 
 	changed, deleted, unchanged, hashSkippedBlockers, err := hashAndPartitionFiles(
@@ -144,9 +154,9 @@ func (s *Store) IndexWorktree(ctx context.Context, opts IndexOptions) (IndexStat
 	stats.FilesDeleted = len(deleted)
 	stats.FullRebuild = effectiveFull
 
-	if !inProgress && len(changed) == 0 && len(deleted) == 0 {
+	if !inProgress && len(changed) == 0 && len(deleted) == 0 && !goMods.changed {
 		if err := s.touchWorktreeMetadata(
-			ctx, id, headSHA, indexedAt, cleanTree, skippedPaths, skippedBlockers, disc.unsupported, markAstroVersion,
+			ctx, id, headSHA, indexedAt, cleanTree, skippedPaths, skippedBlockers, disc.unsupported, markAstroVersion, goMods.sig,
 		); err != nil {
 			return IndexStats{}, err
 		}
@@ -166,7 +176,7 @@ func (s *Store) IndexWorktree(ctx context.Context, opts IndexOptions) (IndexStat
 	isColdOrFull := effectiveFull || len(existingStats) == 0
 	txRes, err := s.applyIndexChanges(
 		ctx, id, headSHA, indexedAt, cleanTree, deleted, changed, changedModules,
-		workers, isColdOrFull, skippedPaths, skippedBlockers, disc.unsupported, markAstroVersion,
+		workers, isColdOrFull, skippedPaths, skippedBlockers, disc.unsupported, markAstroVersion, goMods,
 	)
 	if err != nil {
 		return IndexStats{}, err
@@ -424,6 +434,7 @@ func (s *Store) touchWorktreeMetadata(
 	skippedBlockers []SkippedFileBlocker,
 	unsupported UnsupportedFileSummary,
 	markAstroVersion bool,
+	goModSig string,
 ) error {
 	return s.runWriteTxWithRetry(ctx, "touch worktree tx", func(tx *sql.Tx) error {
 		if err := upsertWorktreeRowTx(ctx, tx, id, headSHA, indexedAt); err != nil {
@@ -435,18 +446,7 @@ func (s *Store) touchWorktreeMetadata(
 		if err := upsertSkippedFilesTx(ctx, tx, id.WorktreeID, skippedPaths); err != nil {
 			return s.wrapDBErr("upsert skipped files", err)
 		}
-		if err := upsertSkippedFileBlockersTx(ctx, tx, id.WorktreeID, skippedBlockers); err != nil {
-			return s.wrapDBErr("upsert skipped file blockers", err)
-		}
-		if err := upsertUnsupportedFilesTx(ctx, tx, id.WorktreeID, unsupported); err != nil {
-			return s.wrapDBErr("upsert unsupported files", err)
-		}
-		if markAstroVersion {
-			if err := upsertAstroRegionScopeVersionTx(ctx, tx, id.WorktreeID); err != nil {
-				return s.wrapDBErr("upsert astro region scope version", err)
-			}
-		}
-		return nil
+		return s.upsertIndexExtraMetaTx(ctx, tx, id.WorktreeID, skippedBlockers, unsupported, markAstroVersion, goModSig)
 	})
 }
 

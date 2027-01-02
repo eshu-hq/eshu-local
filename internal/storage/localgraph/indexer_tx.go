@@ -57,6 +57,7 @@ func (s *Store) applyParsedSingleTx(
 	counts extractorCounts,
 	isColdOrFull bool,
 	skippedPaths []string,
+	goMods goModuleResolutionState,
 ) (incrementalTxResult, error) {
 	if err := upsertWorktreeRowTx(ctx, tx, id, headSHA, indexedAt); err != nil {
 		return incrementalTxResult{}, s.wrapDBErr("upsert worktree row", err)
@@ -113,9 +114,12 @@ func (s *Store) applyParsedSingleTx(
 			return incrementalTxResult{}, s.wrapDBErr("find affected caller paths", err)
 		}
 		affectedCallers = mergeCallerPaths(affectedCallers, priorEdgeCallers, deletedPaths)
+		if affectedCallers, err = mergeGoModuleAffectedCallersTx(ctx, tx, id.WorktreeID, affectedCallers, goMods.changed); err != nil {
+			return incrementalTxResult{}, s.wrapDBErr("merge go module callers", err)
+		}
 	}
 
-	if err := reResolveEdgesForPaths(ctx, tx, id.WorktreeID, affectedCallers); err != nil {
+	if err := reResolveEdgesForPaths(ctx, tx, id.WorktreeID, affectedCallers, goMods.paths); err != nil {
 		return incrementalTxResult{}, s.wrapDBErr("re-resolve edges", err)
 	}
 
@@ -321,12 +325,13 @@ func reResolveEdgesForPaths(
 	tx *sql.Tx,
 	worktreeID string,
 	callerPaths []string,
+	goModulePaths map[string]string,
 ) error {
 	if len(callerPaths) == 0 {
 		return nil
 	}
 
-	baseRctx, err := loadBaseResolveContext(ctx, tx, worktreeID)
+	baseRctx, err := loadBaseResolveContext(ctx, tx, worktreeID, goModulePaths)
 	if err != nil {
 		return err
 	}
@@ -360,12 +365,14 @@ func reResolveBatch(
 	baseRctx *resolveContext,
 ) error {
 	for _, chunk := range chunkStrings(batch, sqlInChunkSize) {
-		query, args := buildInQuery(
-			`DELETE FROM edges WHERE worktree_id = ? AND source_path IN (%s)`,
-			worktreeID, chunk,
-		)
-		if _, err := tx.ExecContext(ctx, query, args...); err != nil {
-			return fmt.Errorf("delete old edges chunk: %w", err)
+		for _, stmt := range []struct{ sql, op string }{
+			{`DELETE FROM edges WHERE worktree_id = ? AND source_path IN (%s)`, "delete old edges chunk"},
+			{`DELETE FROM file_exactness WHERE worktree_id = ? AND path IN (%s)`, "retract file_exactness chunk"},
+		} {
+			query, args := buildInQuery(stmt.sql, worktreeID, chunk)
+			if _, err := tx.ExecContext(ctx, query, args...); err != nil {
+				return fmt.Errorf("%s: %w", stmt.op, err)
+			}
 		}
 	}
 

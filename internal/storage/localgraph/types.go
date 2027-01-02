@@ -216,6 +216,7 @@ type resolveContext struct {
 	modBySuffix      map[string][]string            // suffix -> unique matching indexed modules
 	fileModBySuffix  map[string][]indexedFileEntry  // file no-ext suffix -> matching file entries
 	goImportCache    map[string]string              // impPath -> matched module ("" = miss)
+	goModulePaths    map[string]string              // relDir (e.g. "." or "sub") -> declared Go module path
 	lexImportCache   map[lexImportCacheKey]string   // (srcLang, normImp) -> matched module ("" = miss)
 	barrelReexports  map[string][]barrelReexport    // barrel file -> re-export entries
 	barrelHopCache   map[string][]barrelHopTarget   // (meta.Path, impPath, want) -> chased targets
@@ -231,6 +232,12 @@ type barrelReexport struct {
 type barrelHopTarget struct {
 	symName    string
 	directPath string
+}
+
+type goModuleResolutionState struct {
+	paths   map[string]string
+	sig     string
+	changed bool
 }
 
 func remapAstroRegionUIDs(nodes []extractedNode, regionID string, seenUIDs map[string]int) map[string]string {

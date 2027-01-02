@@ -3,7 +3,12 @@
 
 package localgraph
 
-import "strings"
+import (
+	"context"
+	"database/sql"
+	"fmt"
+	"strings"
+)
 
 type scipParsedSymbol struct {
 	descName       string
@@ -145,4 +150,68 @@ func betterSCIPSourceNode(a, b scipNodeSpan) bool {
 		return a.StartLine > b.StartLine
 	}
 	return a.UID < b.UID
+}
+
+func filterSCIPExactnessPathsTx(
+	ctx context.Context,
+	tx *sql.Tx,
+	worktreeID string,
+	activeCovered []string,
+	edgesBySource map[string]int,
+) (exact []string, retractSCIP []string, err error) {
+	if len(activeCovered) == 0 {
+		return nil, nil, nil
+	}
+	var zeroEdgePaths []string
+	for _, p := range activeCovered {
+		if edgesBySource[p] == 0 {
+			zeroEdgePaths = append(zeroEdgePaths, p)
+		}
+	}
+	if len(zeroEdgePaths) == 0 {
+		return activeCovered, nil, nil
+	}
+	hasNonSCIP := make(map[string]struct{}, len(zeroEdgePaths))
+	for _, chunk := range chunkStrings(zeroEdgePaths, sqlInChunkSize) {
+		query, args := buildInQuery(
+			`SELECT DISTINCT source_path FROM edges
+			 WHERE worktree_id = ?
+			   AND source_path IN (%s)
+			   AND edge_kind IN ('CALLS', 'REFERENCES', 'IMPLEMENTS')
+			   AND resolution_method != 'scip'`,
+			worktreeID, chunk,
+		)
+		if err := scanStringsIntoSet(ctx, tx, query, args, hasNonSCIP); err != nil {
+			return nil, nil, fmt.Errorf("query surviving non-scip edges: %w", err)
+		}
+	}
+	exact = make([]string, 0, len(activeCovered))
+	for _, p := range activeCovered {
+		if edgesBySource[p] > 0 {
+			exact = append(exact, p)
+			continue
+		}
+		if _, surviving := hasNonSCIP[p]; !surviving {
+			exact = append(exact, p)
+		} else {
+			retractSCIP = append(retractSCIP, p)
+		}
+	}
+	return exact, retractSCIP, nil
+}
+
+func retractStaleSCIPExactnessTx(ctx context.Context, tx *sql.Tx, worktreeID string, paths []string) error {
+	for _, chunk := range chunkStrings(paths, sqlInChunkSize) {
+		query, args := buildInQuery(
+			`DELETE FROM file_exactness
+			 WHERE worktree_id = ?
+			   AND path IN (%s)
+			   AND coverage_method = 'scip'`,
+			worktreeID, chunk,
+		)
+		if _, err := tx.ExecContext(ctx, query, args...); err != nil {
+			return fmt.Errorf("retract stale scip file_exactness: %w", err)
+		}
+	}
+	return nil
 }

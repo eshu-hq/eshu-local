@@ -119,8 +119,37 @@ func (e *tsExtractor) jstsMemberQualifier(obj *tree_sitter.Node, receiver string
 	return "*"
 }
 
+func unquoteJSTSStringLiteral(s string) string {
+	if len(s) >= 2 && (s[0] == '"' || s[0] == '\'') && s[len(s)-1] == s[0] {
+		return s[1 : len(s)-1]
+	}
+	return s
+}
+
 func (e *tsExtractor) jstsPropertyName(n *tree_sitter.Node) string {
-	return strings.TrimSpace(strings.Trim(e.text(n), "\"'`"))
+	if n == nil {
+		return ""
+	}
+	switch n.Kind() {
+	case "string":
+		return strings.TrimSpace(unquoteJSTSStringLiteral(e.text(n)))
+	case "computed_property_name":
+		if n.NamedChildCount() == 1 {
+			if inner := n.NamedChild(0); inner != nil && inner.Kind() == "string" {
+				return strings.TrimSpace(unquoteJSTSStringLiteral(e.text(inner)))
+			}
+		}
+	}
+	return strings.TrimSpace(e.text(n))
+}
+
+func (e *tsExtractor) jstsHasPrivateModifier(n *tree_sitter.Node) bool {
+	for i := uint(0); i < n.ChildCount(); i++ {
+		if ch := n.Child(i); ch != nil && ch.Kind() == "accessibility_modifier" && e.text(ch) == "private" {
+			return true
+		}
+	}
+	return false
 }
 
 func jstsIsDefaultExport(n *tree_sitter.Node) bool {
@@ -192,22 +221,24 @@ func (e *tsExtractor) extractJSTSJSXElement(n *tree_sitter.Node, receiver, calle
 	}
 }
 
+func (e *tsExtractor) addJSTSExprRef(expr *tree_sitter.Node, receiver, effectiveCaller string) {
+	if expr == nil {
+		return
+	}
+	switch expr.Kind() {
+	case "identifier":
+		if name := e.text(expr); !isJSTSLiteralOrKeyword(name) {
+			e.addReference(effectiveCaller, "", name, tsStartLine(expr))
+		}
+	case "member_expression":
+		e.addJSTSMemberRef(expr, receiver, effectiveCaller)
+	}
+}
+
 func (e *tsExtractor) extractJSTSJSXExpression(n *tree_sitter.Node, receiver, callerUID string) {
 	effectiveCaller := e.jstsEffectiveCaller(callerUID)
 	for i := uint(0); i < n.NamedChildCount(); i++ {
-		expr := n.NamedChild(i)
-		if expr == nil {
-			continue
-		}
-		switch expr.Kind() {
-		case "identifier":
-			name := e.text(expr)
-			if !isJSTSLiteralOrKeyword(name) {
-				e.addReference(effectiveCaller, "", name, tsStartLine(expr))
-			}
-		case "member_expression":
-			e.addJSTSMemberRef(expr, receiver, effectiveCaller)
-		}
+		e.addJSTSExprRef(n.NamedChild(i), receiver, effectiveCaller)
 	}
 }
 
@@ -219,24 +250,11 @@ func (e *tsExtractor) extractJSTSObjectValueRefs(obj *tree_sitter.Node, receiver
 		}
 		switch ch.Kind() {
 		case "shorthand_property_identifier":
-			name := e.text(ch)
-			if !isJSTSLiteralOrKeyword(name) {
+			if name := e.text(ch); !isJSTSLiteralOrKeyword(name) {
 				e.addReference(effectiveCaller, "", name, tsStartLine(ch))
 			}
 		case "pair":
-			val := ch.ChildByFieldName("value")
-			if val == nil {
-				continue
-			}
-			switch val.Kind() {
-			case "identifier":
-				name := e.text(val)
-				if !isJSTSLiteralOrKeyword(name) {
-					e.addReference(effectiveCaller, "", name, tsStartLine(val))
-				}
-			case "member_expression":
-				e.addJSTSMemberRef(val, receiver, effectiveCaller)
-			}
+			e.addJSTSExprRef(ch.ChildByFieldName("value"), receiver, effectiveCaller)
 		}
 	}
 }
@@ -246,19 +264,7 @@ func (e *tsExtractor) extractJSTSCallArgRefs(args *tree_sitter.Node, receiver, e
 		return
 	}
 	for i := uint(0); i < args.NamedChildCount(); i++ {
-		arg := args.NamedChild(i)
-		if arg == nil {
-			continue
-		}
-		switch arg.Kind() {
-		case "identifier":
-			name := e.text(arg)
-			if !isJSTSLiteralOrKeyword(name) {
-				e.addReference(effectiveCaller, "", name, tsStartLine(arg))
-			}
-		case "member_expression":
-			e.addJSTSMemberRef(arg, receiver, effectiveCaller)
-		}
+		e.addJSTSExprRef(args.NamedChild(i), receiver, effectiveCaller)
 	}
 }
 
@@ -296,6 +302,13 @@ func (e *tsExtractor) collectJSTSWrappedExportNames(call *tree_sitter.Node, stat
 	}
 }
 
+func (e *tsExtractor) markJSTSExportedIdent(n *tree_sitter.Node, fileUID string, state *jstsWalkState) {
+	if ident := e.text(n); !isJSTSLiteralOrKeyword(ident) {
+		state.markExported(ident)
+		e.addReference(fileUID, "", ident, tsStartLine(n))
+	}
+}
+
 func (e *tsExtractor) extractJSTSExportValue(val *tree_sitter.Node, receiver, callerUID, decs string, state *jstsWalkState) {
 	if val == nil || val.Kind() == "decorator" {
 		return
@@ -305,11 +318,7 @@ func (e *tsExtractor) extractJSTSExportValue(val *tree_sitter.Node, receiver, ca
 
 	switch val.Kind() {
 	case "identifier":
-		name := e.text(val)
-		if !isJSTSLiteralOrKeyword(name) {
-			state.markExported(name)
-			e.addReference(fileUID, "", name, tsStartLine(val))
-		}
+		e.markJSTSExportedIdent(val, fileUID, state)
 	case "function_declaration", "generator_function_declaration", "function_expression", "generator_function":
 		if name := e.jstsDeclName(val); name != "" {
 			uid := e.addNode(val, name, "function", "", true, false, "")
@@ -387,11 +396,7 @@ func (e *tsExtractor) tryExtractJSTSCommonJSExport(n *tree_sitter.Node, receiver
 	case "object":
 		e.extractJSTSCommonJSObject(right, state)
 	case "identifier":
-		ident := e.text(right)
-		if !isJSTSLiteralOrKeyword(ident) {
-			state.markExported(ident)
-			e.addReference(fileUID, "", ident, tsStartLine(right))
-		}
+		e.markJSTSExportedIdent(right, fileUID, state)
 	case "member_expression":
 		e.addJSTSMemberRef(right, receiver, fileUID)
 		e.walkJSTSNode(right, receiver, fileUID, false, state)
@@ -423,11 +428,7 @@ func (e *tsExtractor) extractJSTSCommonJSDirectValue(right *tree_sitter.Node, re
 		}
 		e.walkJSTSNode(right, receiver, fileUID, false, state)
 	case "identifier":
-		ident := e.text(right)
-		if !isJSTSLiteralOrKeyword(ident) {
-			state.markExported(ident)
-			e.addReference(fileUID, "", ident, tsStartLine(right))
-		}
+		e.markJSTSExportedIdent(right, fileUID, state)
 	case "member_expression":
 		e.addJSTSMemberRef(right, receiver, fileUID)
 		e.walkJSTSNode(right, receiver, fileUID, false, state)
@@ -464,11 +465,7 @@ func (e *tsExtractor) extractJSTSCommonJSObject(obj *tree_sitter.Node, state *js
 			case "object":
 				e.extractJSTSCommonJSObject(val, state)
 			case "identifier":
-				ident := e.text(val)
-				if !isJSTSLiteralOrKeyword(ident) {
-					state.markExported(ident)
-					e.addReference(fileUID, "", ident, tsStartLine(val))
-				}
+				e.markJSTSExportedIdent(val, fileUID, state)
 			case "member_expression":
 				e.addJSTSMemberRef(val, "", fileUID)
 				e.walkJSTSNode(val, "", fileUID, false, state)
@@ -477,19 +474,18 @@ func (e *tsExtractor) extractJSTSCommonJSObject(obj *tree_sitter.Node, state *js
 			}
 		case "method_definition":
 			name := e.jstsPropertyName(ch.ChildByFieldName("name"))
+			body := ch.ChildByFieldName("body")
 			if name != "" {
 				uid := e.addNode(ch, name, "function", "", true, false, "")
 				e.addReference(fileUID, "", name, tsStartLine(ch))
-				if body := ch.ChildByFieldName("body"); body != nil {
+				if body != nil {
 					e.walkJSTSNode(body, "", uid, false, state)
 				}
+			} else if body != nil {
+				e.walkJSTSNode(body, "", fileUID, false, state)
 			}
 		case "shorthand_property_identifier":
-			ident := e.text(ch)
-			if !isJSTSLiteralOrKeyword(ident) {
-				state.markExported(ident)
-				e.addReference(fileUID, "", ident, tsStartLine(ch))
-			}
+			e.markJSTSExportedIdent(ch, fileUID, state)
 		default:
 			e.walkJSTSNode(ch, "", fileUID, false, state)
 		}

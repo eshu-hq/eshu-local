@@ -348,7 +348,7 @@ function serverCaller() { return format('a'); }
 		if _, err := tx.ExecContext(ctx, `DELETE FROM astro_ref_regions`); err != nil {
 			return err
 		}
-		if err := reResolveEdgesForPaths(ctx, tx, wid, []string{"Scoped.astro"}); err != nil {
+		if err := reResolveEdgesForPaths(ctx, tx, wid, []string{"Scoped.astro"}, nil); err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, `DROP TABLE astro_node_regions`); err != nil {

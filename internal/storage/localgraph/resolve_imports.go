@@ -257,7 +257,7 @@ func candidateMatchesImport(meta fileResolveMeta, c candidateNode, impPath strin
 		return false
 	}
 	if meta.Extractor == ExtractorGoAST {
-		return goImportMatchesModule(impPath, c.ModulePath)
+		return goImportMatchesModuleWithContext(impPath, c.ModulePath, rctx)
 	}
 	if meta.Language == "rust" && isRustRelativeImport(impPath) {
 		targetMod, exactFile, ok := resolveRustRelativeImport(meta, impPath, rctx)
@@ -394,24 +394,7 @@ func resolveJSTSImportFiles(meta fileResolveMeta, impPath string, rctx resolveCo
 
 func matchImportToModule(meta fileResolveMeta, impPath string, rctx resolveContext) (string, bool) {
 	if meta.Extractor == ExtractorGoAST {
-		if cached, ok := rctx.goImportCache[impPath]; ok {
-			return cached, cached != ""
-		}
-		for _, suf := range pathSuffixes(impPath) {
-			if suf == "." || suf == "" {
-				continue
-			}
-			if moduleHasCompatibleLanguage(rctx, suf, "go") {
-				if rctx.goImportCache != nil {
-					rctx.goImportCache[impPath] = suf
-				}
-				return suf, true
-			}
-		}
-		if rctx.goImportCache != nil {
-			rctx.goImportCache[impPath] = ""
-		}
-		return "", false
+		return matchGoImportToModule(impPath, rctx)
 	}
 
 	if meta.Language == "rust" && isRustRelativeImport(impPath) {
