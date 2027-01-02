@@ -38,7 +38,7 @@ func extractImplementsAndExternalRoots(
 	pkgs []*packages.Package,
 	resolver *nodeResolver,
 ) ([]workspaceConcreteType, []Edge, []RootHint, error) {
-	concretes, wsIfaces, extIfaces, errIface := collectTypesForImplements(pkgs, resolver)
+	concretes, extraDispatch, wsIfaces, extIfaces, errIface := collectTypesForImplements(pkgs, resolver)
 	genericInsts := collectGenericInstantiations(pkgs)
 	var edges []Edge
 	var roots []RootHint
@@ -62,21 +62,27 @@ func extractImplementsAndExternalRoots(
 			roots = append(roots, collectErrorTypeExportedMethodRoots(c, resolver)...)
 		}
 
-		if !c.isGeneric {
-			for _, wsIface := range wsIfaces {
-				if !hasAllMethodNames(c.methodSet, wsIface.iface) {
-					continue
-				}
-				if types.Implements(c.named, wsIface.iface) || types.Implements(c.ptrType, wsIface.iface) {
-					edges = append(edges, Edge{
-						SourceUID:  c.uid,
-						TargetUID:  wsIface.uid,
-						EdgeKind:   EdgeKindImplements,
-						SourcePath: c.path,
-						TargetPath: wsIface.path,
-						Line:       c.line,
-					})
-				}
+		var emittedTestMethodRefs map[string]struct{}
+		if isGoTestPath(c.path) {
+			emittedTestMethodRefs = make(map[string]struct{})
+		}
+
+		for _, wsIface := range wsIfaces {
+			if !concreteSatisfiesInterface(c, wsIface.iface, insts) {
+				continue
+			}
+			if !c.isGeneric && (isGoTestPath(c.path) || !isGoTestPath(wsIface.path)) {
+				edges = append(edges, Edge{
+					SourceUID:  c.uid,
+					TargetUID:  wsIface.uid,
+					EdgeKind:   EdgeKindImplements,
+					SourcePath: c.path,
+					TargetPath: wsIface.path,
+					Line:       c.line,
+				})
+			}
+			if emittedTestMethodRefs != nil {
+				edges = append(edges, collectTestTypeInterfaceMethodRefs(c, wsIface.iface, resolver, emittedTestMethodRefs)...)
 			}
 		}
 
@@ -106,7 +112,45 @@ func extractImplementsAndExternalRoots(
 		}
 	}
 
-	return concretes, edges, roots, nil
+	dispatchConcretes := concretes
+	if len(extraDispatch) > 0 {
+		dispatchConcretes = make([]workspaceConcreteType, 0, len(concretes)+len(extraDispatch))
+		dispatchConcretes = append(dispatchConcretes, concretes...)
+		dispatchConcretes = append(dispatchConcretes, extraDispatch...)
+	}
+	return dispatchConcretes, edges, roots, nil
+}
+
+func collectTestTypeInterfaceMethodRefs(
+	c workspaceConcreteType,
+	iface *types.Interface,
+	resolver *nodeResolver,
+	seen map[string]struct{},
+) []Edge {
+	var edges []Edge
+	for i := 0; i < iface.NumMethods(); i++ {
+		implFn := lookupConcreteMethod(c, iface.Method(i).Name())
+		if implFn == nil {
+			continue
+		}
+		uid, relPath, resolved := resolver.resolveFunc(c.fset, implFn)
+		if !resolved {
+			continue
+		}
+		if _, dup := seen[uid]; dup {
+			continue
+		}
+		seen[uid] = struct{}{}
+		edges = append(edges, Edge{
+			SourceUID:  c.uid,
+			TargetUID:  uid,
+			EdgeKind:   EdgeKindReferences,
+			SourcePath: c.path,
+			TargetPath: relPath,
+			Line:       c.line,
+		})
+	}
+	return edges
 }
 
 func collectErrorTypeExportedMethodRoots(c workspaceConcreteType, resolver *nodeResolver) []RootHint {
@@ -154,15 +198,14 @@ func collectErrorTypeExportedMethodRoots(c workspaceConcreteType, resolver *node
 func collectTypesForImplements(
 	pkgs []*packages.Package,
 	resolver *nodeResolver,
-) ([]workspaceConcreteType, []namedInterfaceInfo, []namedInterfaceInfo, *types.Interface) {
-	seenConcrete := make(map[string]struct{})
+) (
+	concretes, extraDispatch []workspaceConcreteType,
+	wsIfaces, extIfaces []namedInterfaceInfo,
+	errIface *types.Interface,
+) {
+	seenConcrete := make(map[string]int)
 	seenWSIface := make(map[string]struct{})
 	seenExtIface := make(map[string]struct{})
-
-	var concretes []workspaceConcreteType
-	var wsIfaces []namedInterfaceInfo
-	var extIfaces []namedInterfaceInfo
-	var errIface *types.Interface
 
 	if errObj := types.Universe.Lookup("error"); errObj != nil {
 		if ei, ok := errObj.Type().Underlying().(*types.Interface); ok && ei.NumMethods() > 0 {
@@ -207,22 +250,45 @@ func collectTypesForImplements(
 		addExternalInterfaceInfo(synth)
 	}
 
-	for _, pkg := range pkgs {
-		if pkg == nil || pkg.Types == nil || pkg.Fset == nil {
-			continue
+	// Visit non-test packages before test-variant packages so concretes always
+	// holds the pure production method set for IMPLEMENTS/root checks, while
+	// test-only methods attached to production structs go only to extraDispatch.
+	for _, wantTestVariant := range []bool{false, true} {
+		for _, pkg := range pkgs {
+			if pkg == nil || pkg.Types == nil || pkg.Fset == nil {
+				continue
+			}
+			if packageHasTestFiles(pkg) != wantTestVariant {
+				continue
+			}
+			collectPackageDeclaredTypes(pkg, resolver, seenConcrete, seenWSIface, &concretes, &extraDispatch, &wsIfaces)
+			collectPackageExternalInterfaces(pkg, resolver, addExternalInterface)
 		}
-		collectPackageDeclaredTypes(pkg, resolver, seenConcrete, seenWSIface, &concretes, &wsIfaces)
-		collectPackageExternalInterfaces(pkg, resolver, addExternalInterface)
 	}
 
-	return concretes, wsIfaces, extIfaces, errIface
+	return concretes, extraDispatch, wsIfaces, extIfaces, errIface
+}
+
+func packageHasTestFiles(pkg *packages.Package) bool {
+	for _, f := range pkg.CompiledGoFiles {
+		if isGoTestPath(f) {
+			return true
+		}
+	}
+	for _, f := range pkg.GoFiles {
+		if isGoTestPath(f) {
+			return true
+		}
+	}
+	return false
 }
 
 func collectPackageDeclaredTypes(
 	pkg *packages.Package,
 	resolver *nodeResolver,
-	seenConcrete, seenWSIface map[string]struct{},
-	concretes *[]workspaceConcreteType,
+	seenConcrete map[string]int,
+	seenWSIface map[string]struct{},
+	concretes, extraDispatch *[]workspaceConcreteType,
 	wsIfaces *[]namedInterfaceInfo,
 ) {
 	scope := pkg.Types.Scope()
@@ -256,22 +322,27 @@ func collectPackageDeclaredTypes(
 			})
 			continue
 		}
-		if _, dup := seenConcrete[uid]; dup {
-			continue
-		}
-		seenConcrete[uid] = struct{}{}
 		ptr := types.NewPointer(named)
-		*concretes = append(*concretes, workspaceConcreteType{
+		methodSet := collectMethodNames(named, ptr)
+		entry := workspaceConcreteType{
 			named:     named,
 			uid:       uid,
 			path:      relPath,
 			line:      line,
-			methodSet: collectMethodNames(named, ptr),
+			methodSet: methodSet,
 			fset:      pkg.Fset,
 			pkg:       pkg.Types,
 			ptrType:   ptr,
 			isGeneric: named.TypeParams().Len() > 0,
-		})
+		}
+		if idx, dup := seenConcrete[uid]; dup {
+			if len(methodSet) > len((*concretes)[idx].methodSet) {
+				*extraDispatch = append(*extraDispatch, entry)
+			}
+			continue
+		}
+		seenConcrete[uid] = len(*concretes)
+		*concretes = append(*concretes, entry)
 	}
 }
 

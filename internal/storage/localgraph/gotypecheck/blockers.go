@@ -4,16 +4,18 @@
 package gotypecheck
 
 import (
-	"bufio"
 	"bytes"
 	"fmt"
 	"go/ast"
 	"go/build/constraint"
 	"go/parser"
+	"go/scanner"
 	"go/token"
 	"regexp"
 	"strings"
 )
+
+var utf8BOM = []byte{0xEF, 0xBB, 0xBF}
 
 // generatedHeaderPattern matches the standard Go generated-file marker
 // defined by https://go.dev/s/generatedcode.
@@ -86,30 +88,43 @@ func ScanFileAST(relPath string, src []byte) FileASTScan {
 }
 
 func scanRawDirectives(relPath string, src []byte, scan *FileASTScan) {
-	scanner := bufio.NewScanner(bytes.NewReader(src))
-	scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)
-	lineNo := 0
+	fset := token.NewFileSet()
+	file := fset.AddFile(relPath, fset.Base(), len(src))
+	var s scanner.Scanner
+	s.Init(file, src, func(token.Position, string) {}, scanner.ScanComments)
+
 	beforePackage := true
 
-	for scanner.Scan() {
-		lineNo++
-		line := strings.TrimRight(scanner.Text(), "\r")
-		leftTrimmed := strings.TrimLeft(line, " \t")
-		trimmed := strings.TrimSpace(line)
+	for {
+		pos, tok, lit := s.Scan()
+		if tok == token.EOF {
+			break
+		}
+		if tok != token.COMMENT {
+			beforePackage = false
+			continue
+		}
+		if !strings.HasPrefix(lit, "//") {
+			continue
+		}
+		posInfo := fset.PositionFor(pos, false)
+		standalone, atCol1 := commentLinePlacement(src, posInfo.Offset)
+		if !standalone {
+			continue
+		}
+		lineNo := posInfo.Line
 
+		trimmed := strings.TrimSpace(lit)
 		if beforePackage {
-			if generatedHeaderPattern.MatchString(line) {
+			if atCol1 && generatedHeaderPattern.MatchString(lit) {
 				scan.Generated = true
 			}
 			if constraint.IsGoBuild(trimmed) || constraint.IsPlusBuild(trimmed) {
 				scan.HasBuildTags = true
 			}
-			if trimmed != "" && !strings.HasPrefix(trimmed, "//") && !strings.HasPrefix(trimmed, "/*") {
-				beforePackage = false
-			}
 		}
 
-		if strings.HasPrefix(leftTrimmed, "//go:linkname ") || leftTrimmed == "//go:linkname" {
+		if strings.HasPrefix(lit, "//go:linkname ") || strings.HasPrefix(lit, "//go:linkname\t") || lit == "//go:linkname" {
 			scan.Blockers = append(scan.Blockers, Blocker{
 				Path:   relPath,
 				Kind:   BlockerGoLinkname,
@@ -117,7 +132,7 @@ func scanRawDirectives(relPath string, src []byte, scan *FileASTScan) {
 				Detail: trimmed,
 			})
 		}
-		if strings.HasPrefix(leftTrimmed, "//go:embed ") || strings.HasPrefix(leftTrimmed, "//go:embed\t") {
+		if strings.HasPrefix(lit, "//go:embed ") || strings.HasPrefix(lit, "//go:embed\t") {
 			scan.Blockers = append(scan.Blockers, Blocker{
 				Path:   relPath,
 				Kind:   BlockerGoEmbed,
@@ -125,7 +140,7 @@ func scanRawDirectives(relPath string, src []byte, scan *FileASTScan) {
 				Detail: trimmed,
 			})
 		}
-		if strings.HasPrefix(leftTrimmed, "//export ") && strings.TrimSpace(strings.TrimPrefix(leftTrimmed, "//export ")) != "" {
+		if strings.HasPrefix(lit, "//export ") && strings.TrimSpace(strings.TrimPrefix(lit, "//export ")) != "" {
 			scan.Blockers = append(scan.Blockers, Blocker{
 				Path:   relPath,
 				Kind:   BlockerCgoUsage,
@@ -134,6 +149,32 @@ func scanRawDirectives(relPath string, src []byte, scan *FileASTScan) {
 			})
 		}
 	}
+}
+
+// commentLinePlacement checks the bytes of src preceding offset on its
+// physical line, returning whether only horizontal whitespace (' ' or '\t')
+// precedes the comment (standalone) and whether it begins at column 1
+// (ignoring an optional leading UTF-8 BOM at byte 0).
+func commentLinePlacement(src []byte, offset int) (standalone, atCol1 bool) {
+	if offset < 0 || offset > len(src) {
+		return false, false
+	}
+	lineStart := bytes.LastIndexByte(src[:offset], '\n') + 1
+	if lineStart == 0 && bytes.HasPrefix(src, utf8BOM) {
+		lineStart = len(utf8BOM)
+	}
+	if offset < lineStart {
+		return false, false
+	}
+	if offset == lineStart {
+		return true, true
+	}
+	for _, b := range src[lineStart:offset] {
+		if b != ' ' && b != '\t' {
+			return false, false
+		}
+	}
+	return true, false
 }
 
 func classifyImportBlocker(relPath, importPath string, line int, hasTaggedStruct bool, scan *FileASTScan) {

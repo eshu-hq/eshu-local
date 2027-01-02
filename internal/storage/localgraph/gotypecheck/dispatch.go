@@ -9,6 +9,8 @@ import (
 	"go/ast"
 	"go/token"
 	"go/types"
+	"path"
+	"strings"
 
 	"golang.org/x/tools/go/packages"
 )
@@ -20,8 +22,11 @@ type genericInstantiation struct {
 }
 
 type resolvedConcreteTarget struct {
-	uid  string
-	path string
+	uid           string
+	path          string
+	pkgPath       string
+	hasTypeBridge bool
+	typeBridge    Edge
 }
 
 // extractWorkspaceInterfaceDispatch replaces whole-program cha.CallGraph with a
@@ -84,7 +89,25 @@ func extractWorkspaceInterfaceDispatch(
 				continue
 			}
 			seenUID[uid] = struct{}{}
-			targets = append(targets, resolvedConcreteTarget{uid: uid, path: relPath})
+			targetPkgPath := ""
+			if implFn.Pkg() != nil {
+				targetPkgPath = implFn.Pkg().Path()
+			} else if c.pkg != nil {
+				targetPkgPath = c.pkg.Path()
+			}
+			var recvType types.Type
+			if sig, ok := implFn.Type().(*types.Signature); ok && sig.Recv() != nil {
+				recvType = sig.Recv().Type()
+			}
+			targetLine := c.fset.Position(implFn.Pos()).Line
+			bridge, hasBridge := testReceiverTypeBridgeEdge(c.fset, recvType, uid, relPath, targetLine, resolver)
+			targets = append(targets, resolvedConcreteTarget{
+				uid:           uid,
+				path:          relPath,
+				pkgPath:       targetPkgPath,
+				hasTypeBridge: hasBridge,
+				typeBridge:    bridge,
+			})
 		}
 		targetCache[key] = targets
 		return targets
@@ -110,8 +133,12 @@ func extractWorkspaceInterfaceDispatch(
 			if !ok {
 				continue
 			}
+			sourcePkgPath := pkg.PkgPath
+			if sourcePkgPath == "" && pkg.Types != nil {
+				sourcePkgPath = pkg.Types.Path()
+			}
 			edges = append(edges, extractFileInterfaceDispatch(
-				pkg.TypesInfo, pkg.Fset, resolver, file, relPath, rtaCoveredUIDs, lookupTargets,
+				pkg.TypesInfo, pkg.Fset, resolver, file, relPath, sourcePkgPath, rtaCoveredUIDs, lookupTargets,
 			)...)
 		}
 	}
@@ -123,7 +150,7 @@ func extractFileInterfaceDispatch(
 	fset *token.FileSet,
 	resolver *nodeResolver,
 	file *ast.File,
-	relPath string,
+	relPath, sourcePkgPath string,
 	rtaCoveredUIDs map[string]struct{},
 	lookupTargets func(iface *types.Interface, methodName string) []resolvedConcreteTarget,
 ) []Edge {
@@ -139,7 +166,7 @@ func extractFileInterfaceDispatch(
 				continue
 			}
 			if d.Body != nil {
-				edges = append(edges, extractNodeInterfaceDispatch(info, fset, span.UID, relPath, d.Body, lookupTargets)...)
+				edges = append(edges, extractNodeInterfaceDispatch(info, fset, span.UID, relPath, sourcePkgPath, d.Body, lookupTargets)...)
 			}
 		case *ast.GenDecl:
 			if d.Tok != token.VAR && d.Tok != token.CONST {
@@ -153,7 +180,7 @@ func extractFileInterfaceDispatch(
 				}
 				for _, val := range vs.Values {
 					if val != nil {
-						edges = append(edges, extractNodeInterfaceDispatch(info, fset, srcUID, relPath, val, lookupTargets)...)
+						edges = append(edges, extractNodeInterfaceDispatch(info, fset, srcUID, relPath, sourcePkgPath, val, lookupTargets)...)
 					}
 				}
 			}
@@ -165,7 +192,7 @@ func extractFileInterfaceDispatch(
 func extractNodeInterfaceDispatch(
 	info *types.Info,
 	fset *token.FileSet,
-	sourceUID, sourcePath string,
+	sourceUID, sourcePath, sourcePkgPath string,
 	root ast.Node,
 	lookupTargets func(iface *types.Interface, methodName string) []resolvedConcreteTarget,
 ) []Edge {
@@ -208,6 +235,12 @@ func extractNodeInterfaceDispatch(
 		}
 
 		for _, target := range lookupTargets(iface, selExpr.Sel.Name) {
+			if isDisallowedTestDispatchEdge(sourcePath, sourcePkgPath, target.path, target.pkgPath) {
+				if shouldBridgeDisallowedTestDispatch(sourcePath, sourcePkgPath, target.pkgPath) && target.hasTypeBridge {
+					edges = append(edges, target.typeBridge)
+				}
+				continue
+			}
 			edges = append(edges, Edge{
 				SourceUID:  sourceUID,
 				TargetUID:  target.uid,
@@ -347,4 +380,91 @@ func lookupConcreteMethod(c workspaceConcreteType, methodName string) *types.Fun
 		return fn
 	}
 	return nil
+}
+
+func isGoTestPath(relPath string) bool {
+	return strings.HasSuffix(relPath, "_test.go")
+}
+
+// isDisallowedTestDispatchEdge rejects dynamic call/dispatch edges that Go's
+// package visibility rules forbid or that pollute production graphs with test
+// doubles:
+//   - production file -> *_test.go
+//   - cross-package *_test.go -> *_test.go (including same-dir package foo vs package foo_test)
+func isDisallowedTestDispatchEdge(sourcePath, sourcePkgPath, targetPath, targetPkgPath string) bool {
+	if !isGoTestPath(targetPath) {
+		return false
+	}
+	if !isGoTestPath(sourcePath) {
+		return true
+	}
+	if sourcePkgPath != "" && targetPkgPath != "" {
+		return sourcePkgPath != targetPkgPath
+	}
+	return path.Dir(sourcePath) != path.Dir(targetPath)
+}
+
+// shouldBridgeDisallowedTestDispatch reports whether a suppressed dynamic
+// dispatch edge into a *_test.go target may still occur at test runtime and
+// therefore needs a test-side REFERENCES bridge for exactdeadcode soundness:
+//   - production file -> *_test.go
+//   - internal/external test package pair (foo <-> foo_test)
+func shouldBridgeDisallowedTestDispatch(sourcePath, sourcePkgPath, targetPkgPath string) bool {
+	if !isGoTestPath(sourcePath) {
+		return true
+	}
+	return (sourcePkgPath != "" && targetPkgPath == sourcePkgPath+"_test") ||
+		(targetPkgPath != "" && sourcePkgPath == targetPkgPath+"_test")
+}
+
+// testReceiverTypeBridgeEdge anchors a suppressed interface method target in
+// *_test.go so exactdeadcode retains test-only reachability without emitting
+// any prod -> *_test.go or cross-package test CALLS edge:
+//   - test-declared receiver type: typeUID -[REFERENCES]-> targetUID
+//   - production receiver type with test-only method: file:<targetPath> -[REFERENCES]-> targetUID
+func testReceiverTypeBridgeEdge(
+	fset *token.FileSet,
+	recvType types.Type,
+	targetUID, targetPath string,
+	targetLine int,
+	resolver *nodeResolver,
+) (Edge, bool) {
+	if recvType == nil || !isGoTestPath(targetPath) {
+		return Edge{}, false
+	}
+	if ptr, ok := recvType.(*types.Pointer); ok {
+		recvType = ptr.Elem()
+	}
+	named, ok := types.Unalias(recvType).(*types.Named)
+	if !ok || named == nil {
+		return Edge{}, false
+	}
+	if orig := named.Origin(); orig != nil {
+		named = orig
+	}
+	if named.Obj() == nil {
+		return Edge{}, false
+	}
+	typeUID, typePath, typeLine, resolved := resolver.resolveTypeName(fset, named.Obj())
+	if !resolved {
+		return Edge{}, false
+	}
+	if !isGoTestPath(typePath) {
+		return Edge{
+			SourceUID:  fileAnchorUID(targetPath),
+			TargetUID:  targetUID,
+			EdgeKind:   EdgeKindReferences,
+			SourcePath: targetPath,
+			TargetPath: targetPath,
+			Line:       targetLine,
+		}, true
+	}
+	return Edge{
+		SourceUID:  typeUID,
+		TargetUID:  targetUID,
+		EdgeKind:   EdgeKindReferences,
+		SourcePath: typePath,
+		TargetPath: targetPath,
+		Line:       typeLine,
+	}, true
 }

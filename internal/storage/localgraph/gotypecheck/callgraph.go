@@ -400,7 +400,7 @@ func buildCallGraphEdgeCached(
 	resolver *nodeResolver,
 	realRuntimeTypes map[string]struct{},
 ) (Edge, bool) {
-	if calleeFn == nil {
+	if calleeFn == nil || calleeFn.Parent() != nil {
 		return Edge{}, false
 	}
 	isDynamicInvoke := site != nil && site.Common() != nil && site.Common().IsInvoke()
@@ -438,8 +438,11 @@ func buildCallGraphEdgeCached(
 		sourcePath = siteRelPath
 	}
 
-	// Skip synthetic self-loops created when a function calls its own local anonymous closure.
-	if calleeFn.Parent() != nil && sourceUID == targetUID {
+	srcPkg, dstPkg := ssaFuncPkgPath(callerFn), ssaFuncPkgPath(calleeFn)
+	if isDisallowedTestDispatchEdge(sourcePath, srcPkg, targetPath, dstPkg) {
+		if shouldBridgeDisallowedTestDispatch(sourcePath, srcPkg, dstPkg) {
+			return testReceiverTypeBridgeEdge(fset, ssaMethodRecvType(calleeFn), targetUID, targetPath, fset.Position(calleeFn.Pos()).Line, resolver)
+		}
 		return Edge{}, false
 	}
 	if siteLine == 0 && callerFn.Pos().IsValid() {
@@ -480,4 +483,14 @@ func ssaMethodRecvType(fn *ssa.Function) types.Type {
 		return fn.Signature.Recv().Type()
 	}
 	return nil
+}
+
+func ssaFuncPkgPath(fn *ssa.Function) string {
+	if fn != nil && fn.Origin() != nil {
+		fn = fn.Origin()
+	}
+	if fn == nil || fn.Pkg == nil || fn.Pkg.Pkg == nil {
+		return ""
+	}
+	return fn.Pkg.Pkg.Path()
 }
