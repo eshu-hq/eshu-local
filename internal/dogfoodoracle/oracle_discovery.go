@@ -248,8 +248,8 @@ func DumpGoDeclarations(worktreeRoot string, relPaths []string) ([]GoDecl, error
 			return nil, fmt.Errorf("read %s: %w", rel, err)
 		}
 		fset := token.NewFileSet()
-		file, parseErr := parser.ParseFile(fset, rel, src, 0)
-		if parseErr != nil || file == nil {
+		file, _ := parser.ParseFile(fset, rel, src, 0)
+		if file == nil {
 			continue
 		}
 		for _, d := range file.Decls {

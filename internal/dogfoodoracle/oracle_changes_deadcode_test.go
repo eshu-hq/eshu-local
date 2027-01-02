@@ -382,6 +382,13 @@ func RunTS() int { return 1 }
 	if items := Items(t, mcpTestOnly.Data, "items"); len(items) != 0 {
 		t.Errorf("pkg/testonly MCP dead items = %d, want 0", len(items))
 	}
+	mcpTestOnlyAnalysis, _ := mcpTestOnly.Data["analysis"].(map[string]any)
+	mcpTestOnlyLevel := StrField(mcpTestOnly.Truth, "level")
+	mcpTestOnlyCert := BoolField(mcpTestOnlyAnalysis, "exactness_certified")
+	if mcpTestOnlyLevel != "derived" || mcpTestOnlyCert {
+		t.Errorf("pkg/testonly MCP truth = level:%q certified:%t, want derived/false under eshu-mcp v0.3.2 (update assertion once eshu-hq/eshu-mcp#193 lands)",
+			mcpTestOnlyLevel, mcpTestOnlyCert)
+	}
 
 	// (f) Mixed Go + TS scope must be derived; Go + YAML scope (where .yaml is
 	// unindexed config, so indexed files in scope are Go-only with compiler_go

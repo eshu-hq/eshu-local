@@ -348,22 +348,53 @@ func TestOracle7StdioFramingSurfacesAndBudgets(t *testing.T) {
 		"items", "uid", MCPMaxResponseBytes, true,
 	)
 
-	// Oversized find_dead_code on exact Go scope must truncate within budget and
-	// clear exactness_certified (never claiming exact on a partial page).
+	// Oversized find_dead_code on exact Go scope must truncate within budget,
+	// return disjoint advancing next_offset pages, and clear exactness_certified
+	// (truth.truncated / truth.level="partial" on find_dead_code is tracked in
+	// eshu-hq/eshu-mcp#193).
 	dcOversize := coreClient.MustCallTool("find_dead_code", map[string]any{"scope_prefix": "pkg/bulk", "limit": 500})
 	if dcOversize.ResultBytes > MCPMaxResponseBytes {
-		t.Errorf("find_dead_code size = %d bytes, want <= %d", dcOversize.ResultBytes, MCPMaxResponseBytes)
+		t.Errorf("find_dead_code page 0 size = %d bytes, want <= %d", dcOversize.ResultBytes, MCPMaxResponseBytes)
 	}
 	if !BoolField(dcOversize.Data, "truncated") {
 		t.Errorf("expected oversized find_dead_code data.truncated=true: data=%+v", dcOversize.Data)
-	}
-	if _, hasNext := dcOversize.Data["next_offset"]; !hasNext {
-		t.Errorf("expected oversized find_dead_code to return next_offset: data=%+v", dcOversize.Data)
 	}
 	dcAnalysis, _ := dcOversize.Data["analysis"].(map[string]any)
 	if BoolField(dcAnalysis, "exactness_certified") || StrField(dcOversize.Truth, "level") == "exact" {
 		t.Errorf("truncated find_dead_code must clear exactness_certified and not claim exact: truth=%+v analysis=%+v",
 			dcOversize.Truth, dcAnalysis)
+	}
+	rawNext, hasNext := dcOversize.Data["next_offset"]
+	if !hasNext || rawNext == nil {
+		t.Fatalf("expected oversized find_dead_code to return non-nil next_offset: data=%+v", dcOversize.Data)
+	}
+	dcNextOffset := IntField(t, dcOversize.Data, "next_offset")
+	if dcNextOffset <= 0 {
+		t.Fatalf("expected oversized find_dead_code next_offset > 0, got %d", dcNextOffset)
+	}
+	page0UIDs := make(map[string]bool)
+	for _, it := range Items(t, dcOversize.Data, "items") {
+		page0UIDs[StrField(it, "uid")] = true
+	}
+	if len(page0UIDs) == 0 {
+		t.Fatalf("expected non-empty find_dead_code page 0 items")
+	}
+	dcPage1 := coreClient.MustCallTool("find_dead_code", map[string]any{
+		"scope_prefix": "pkg/bulk",
+		"limit":        500,
+		"offset":       dcNextOffset,
+	})
+	if dcPage1.ResultBytes > MCPMaxResponseBytes {
+		t.Errorf("find_dead_code page 1 size = %d bytes, want <= %d", dcPage1.ResultBytes, MCPMaxResponseBytes)
+	}
+	page1Items := Items(t, dcPage1.Data, "items")
+	if len(page1Items) == 0 {
+		t.Errorf("expected non-empty find_dead_code page 1 items at offset=%d", dcNextOffset)
+	}
+	for _, it := range page1Items {
+		if uid := StrField(it, "uid"); page0UIDs[uid] {
+			t.Errorf("find_dead_code page 1 duplicated uid %q from page 0", uid)
+		}
 	}
 	AssertStdioFramingPure(t, coreClient, true)
 	coreClient.Close()
